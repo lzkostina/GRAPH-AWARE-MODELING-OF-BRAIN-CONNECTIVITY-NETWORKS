@@ -9,6 +9,7 @@ near-singular covariance and it does not converge. Same file layout as real data
 and a connectome .npy whose row i matches CSV row i, plus a parcellation CSV.
 
 True effects: age (in half the cells) and site. All other covariates are noise.
+Subjects come in sibling pairs (rel_family_id) so family-grouped CV can be tried.
 Entirely simulated; contains no real subjects.
 """
 from pathlib import Path
@@ -45,6 +46,7 @@ def main(seed=2026):
         for k in (1, 2, 3):
             f[f"race_{k}"] = (s.map(race) == k).astype(int)
         f["ses"] = np.round(s.map(ses), 3)
+        f["rel_family_id"] = s.str[4:].astype(int) // 2 + 1      # pairs of siblings
         f["age"] = f["age"].round(1)
         f["meanFD"] = f["meanFD"].round(4)
         f.to_csv(OUT / f"features_{name}.csv", index=False)

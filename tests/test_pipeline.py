@@ -147,3 +147,102 @@ def test_script_parses_interactions():
         fm.parse_interactions({"interactions": [["age", "site_id_l"]]}, ["g"])
     with pytest.raises(ValueError):
         fm.parse_interactions({"interactions": [["age", "g"], ["g", "age"]]}, ["g"])
+
+
+def test_pooled_bh_matches_statsmodels_on_concatenation():
+    sm = pytest.importorskip("statsmodels.stats.multitest")
+    rng = np.random.default_rng(1)
+    fam = {"age": rng.uniform(size=120) ** 4, "sex": rng.uniform(size=120), "age:sex": rng.uniform(size=120) ** 2}
+    out = G.adjust_pvalues_pooled(fam, "BH")
+    ref = sm.multipletests(np.concatenate(list(fam.values())), method="fdr_bh")[1]
+    assert np.allclose(np.concatenate([out[k] for k in fam]), ref)
+    # a family of one covariate is the per-covariate correction
+    assert np.allclose(G.adjust_pvalues_pooled({"age": fam["age"]})["age"], G.adjust_pvalues(fam["age"]))
+
+
+def test_script_global_scope(tmp_path):
+    import importlib.util, pathlib, yaml
+    root = pathlib.Path(__file__).parents[1]
+    spec = importlib.util.spec_from_file_location("fit_model", root / "scripts" / "fit_model.py")
+    fm = importlib.util.module_from_spec(spec); spec.loader.exec_module(fm)
+    cfg = yaml.safe_load(open(root / "examples" / "example_config.yaml"))
+    for w in cfg["waves"]:
+        w["features"] = str(root / "examples" / w["features"])
+        w["connectomes"] = str(root / "examples" / w["connectomes"])
+    cfg["parcellation"] = str(root / "examples" / cfg["parcellation"])
+    cfg["output_dir"] = str(tmp_path / "out")
+    cfg["inference"].update(focus=["age", "sex"], adjust_scope="global", family=["age", "sex", "age:sex"])
+    cfg_path = tmp_path / "cfg.yaml"; yaml.safe_dump(cfg, open(cfg_path, "w"))
+    fm.main(str(cfg_path))
+    t = pd.read_csv(tmp_path / "out" / "cells_age.csv")
+    assert {"p_adj", "significant", "p_adj_within", "significant_within"} <= set(t.columns)
+    assert np.allclose(t["p_adj_within"], G.adjust_pvalues(t["p"].to_numpy()))
+    assert not np.allclose(t["p_adj"], t["p_adj_within"])         # global differs from within
+    mt = pd.read_csv(tmp_path / "out" / "multiple_testing_summary.csv")
+    assert set(mt["covariate"]) == {"age", "sex", "age:sex"}
+    assert mt["in_global_family"].all()
+
+
+# ── cross-validation ─────────────────────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def cv_sim():
+    waves, regions, _ = simulate_panel(n_subjects=300, n_waves=3, p_missing_wave=0.2, seed=3)
+    for w in waves:                                   # pairs of subjects share a family
+        s = w["features"]["Subject"].str[4:].astype(int)
+        w["features"]["rel_family_id"] = (s // 2).astype(float)
+    P = G.stack_waves(waves, time_invariant=["site_id_l", "sex", "rel_family_id"], verbose=False)
+    cs = G.build_cells_from_gordon(regions, P.Y.shape[1])
+    return P, cs
+
+
+@pytest.mark.parametrize("group_by,col", [("subject", None), ("family", "rel_family_id"),
+                                          ("site", "site_id_l")])
+def test_folds_partition_and_respect_groups(cv_sim, group_by, col):
+    from graph_aware.cv import make_folds
+    P, _ = cv_sim
+    masks, _ = make_folds(P, group_by, n_splits=5)
+    assert (np.sum(masks, axis=0) == 1).all()                       # each obs tested once
+    for m in masks:                                                 # subjects never split
+        assert not np.intersect1d(P.subject_id[m], P.subject_id[~m]).size
+        if col:                                                     # nor families / sites
+            g = P.covariates[col].astype(str).to_numpy(dtype=object)
+            assert not np.intersect1d(g[m], g[~m]).size
+
+
+def test_fold_inputs_use_train_only_and_unseen_site_is_average(cv_sim):
+    from graph_aware.cv import fold_inputs
+    P, _ = cv_sim
+    site = P.covariates["site_id_l"].astype(str).to_numpy(dtype=object)
+    train = site != "site01"
+    inp = fold_inputs(P, {"extra_covariates": ["meanFD"], "global_categorical": ["site_id_l"]}, train)
+    assert abs(inp["age"][train].mean()) < 1e-10 and abs(inp["extra"][train].mean()) < 1e-10
+    assert np.allclose(inp["Zg"][train].mean(axis=0), 0)
+    assert np.all(inp["Zg"][~train] == 0)                            # held-out site -> average
+    assert not any("site01" in n for n in inp["g_names"])
+
+
+def test_predict_mean_with_interactions(cv_sim):
+    P, cs = cv_sim
+    age = P.centered(); sex = P.matrix(["sex"]); sex -= sex.mean()
+    m = G.GraphAwareRandomInterceptEM(Y=P.Y, age=age, subject_id=P.subject_id,
+                                      cell_id_of_edge=cs.cell_id_of_edge, edges_per_cell=cs.edges_per_cell,
+                                      extra_covariates=sex, covariate_names=["sex"],
+                                      interaction_specs=[("age", "sex")], verbose=False).fit()
+    mu = m.predict_mean(age, sex)
+    X = m.X
+    c, eidx = 3, cs.edges_per_cell[3]
+    assert np.allclose(mu[:, eidx], (X @ m.alpha[c])[:, None] + m.eta[eidx][None, :])
+
+
+def test_cross_validate_metrics(cv_sim):
+    from graph_aware.cv import cross_validate
+    P, cs = cv_sim
+    mcfg = {"extra_covariates": ["sex", "meanFD"], "global_categorical": ["site_id_l"]}
+    r = cross_validate(P, cs, mcfg, interaction_specs=[("age", "sex")], group_by="family",
+                       n_splits=4, verbose=False)
+    s = r["summary"].set_index("model")
+    assert (s["r2_pooled"] > 0).all()
+    assert np.isnan(s.loc["ols", "pll_per_obs_mean"])
+    assert s.loc["blockv", "pll_per_obs_mean"] > s.loc["diag", "pll_per_obs_mean"]
+    assert len(r["folds"]) == 3 * 4 and len(r["cells"]) == 3 * cs.C

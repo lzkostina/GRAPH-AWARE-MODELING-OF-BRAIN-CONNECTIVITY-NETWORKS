@@ -39,6 +39,35 @@ def _as_2d(x):
     return x[:, None] if x.ndim == 1 else x
 
 
+def build_design_matrix(age, extra_covariates=None, extra_names=(), interaction_specs=()):
+    """
+    Cell-level design: [1, age, extra covariates, interaction products].
+    Interaction terms are products of the columns as given (pass centered
+    columns for interpretable main effects). Returns (X, column names).
+    """
+    age = np.asarray(age, dtype=np.float64).reshape(-1)
+    N = len(age)
+    parts, names = [np.ones((N, 1)), age[:, None]], ["intercept", "age"]
+    Zextra = _as_2d(extra_covariates)
+    extra_names = list(extra_names)
+    if Zextra is not None:
+        if Zextra.shape[0] != N or Zextra.shape[1] != len(extra_names):
+            raise ValueError("extra_covariates must be (N, len(extra_names))")
+        parts.append(Zextra)
+        names.extend(extra_names)
+    if interaction_specs:
+        lookup = {"intercept": np.ones(N), "age": age}
+        if Zextra is not None:
+            for j, nm in enumerate(extra_names):
+                lookup[nm] = Zextra[:, j]
+        for a, b in interaction_specs:
+            if a not in lookup or b not in lookup:
+                raise ValueError(f"Unknown interaction term ({a}, {b}).")
+            parts.append((lookup[a] * lookup[b])[:, None])
+            names.append(f"{a}:{b}")
+    return np.column_stack(parts), names
+
+
 def _fmt_time(s):
     s = int(round(s))
     return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
@@ -153,33 +182,17 @@ class GraphAwareRandomInterceptEM:
     def _build_design_matrix(self, age, extra_covariates=None, global_covariates=None):
         age = np.asarray(age, dtype=np.float64).reshape(-1)
         N = len(age)
-        parts, names = [np.ones((N, 1)), age[:, None]], ["intercept", "age"]
-
         Zextra = _as_2d(extra_covariates)
-        if self.n_extra > 0:
-            if Zextra is None or Zextra.shape != (N, self.n_extra):
-                raise ValueError(f"extra_covariates must have shape {(N, self.n_extra)}")
-            parts.append(Zextra)
-            names.extend(self.base_extra_covariate_names)
-
-        if self.interaction_specs:
-            lookup = {"intercept": np.ones(N), "age": age}
-            if Zextra is not None:
-                for j, nm in enumerate(self.base_extra_covariate_names):
-                    lookup[nm] = Zextra[:, j]
-            for a, b in self.interaction_specs:
-                if a not in lookup or b not in lookup:
-                    raise ValueError(f"Unknown interaction term ({a}, {b}).")
-                parts.append((lookup[a] * lookup[b])[:, None])
-                names.append(f"{a}:{b}")
-
+        if self.n_extra > 0 and (Zextra is None or Zextra.shape != (N, self.n_extra)):
+            raise ValueError(f"extra_covariates must have shape {(N, self.n_extra)}")
+        X, names = build_design_matrix(age, Zextra if self.n_extra > 0 else None,
+                                       self.base_extra_covariate_names, self.interaction_specs)
         Zg = None
         if self.has_global:
             Zg = _as_2d(global_covariates)
             if Zg is None or Zg.shape != (N, self.n_global):
                 raise ValueError(f"global_covariates must have shape {(N, self.n_global)}")
-
-        return np.column_stack(parts), Zg, names
+        return X, Zg, names
 
     def _Y_minus_global(self, Y=None, Zg=None):
         Y = self.Y if Y is None else Y
@@ -418,6 +431,23 @@ class GraphAwareRandomInterceptEM:
         return self._marginal_ll(self._Y_minus_global(Y, Zg), X, subj_idx,
                                  subj_idx.max() + 1, return_by_subject)
 
+    def predict_mean(self, age, extra_covariates=None, global_covariates=None):
+        """
+        Fixed-effects mean for new observations, (N, E):
+        x_n' alpha_c + eta_e + z_n' gamma. The random intercept is set to 0,
+        which is the prediction for subjects not seen in fitting.
+        """
+        if self.alpha is None:
+            raise RuntimeError("Call fit() first")
+        X, Zg, _ = self._build_design_matrix(age, extra_covariates, global_covariates)
+        mu = np.empty((X.shape[0], self.E))
+        for c, eidx in enumerate(self.edges_per_cell):
+            if len(eidx):
+                mu[:, eidx] = (X @ self.alpha[c])[:, None] + self.eta[eidx][None, :]
+        if Zg is not None and self.gamma is not None:
+            mu += (Zg @ self.gamma)[:, None]
+        return mu
+
     # ── fit ──────────────────────────────────────────────────────────
 
     def _em_iteration(self):
@@ -632,7 +662,7 @@ class GraphAwareBlockVEM(GraphAwareRandomInterceptEM):
 
     def diagnostics(self, *args, se_type="clustered", **kwargs):
         # Matches the notebook version: block-V point estimates, subject-clustered
-        # sandwich SEs built with diagonal weights 1/v_e (see README, "Known issues").
+        # sandwich SEs built with diagonal weights 1/v_e .
         if se_type != "clustered":
             raise ValueError("GraphAwareBlockVEM supports se_type='clustered' only")
         return super().diagnostics(*args, se_type="clustered", **kwargs)

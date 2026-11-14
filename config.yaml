@@ -1,4 +1,5 @@
-# Copy to config.yaml (git-ignored) and edit paths. Add as many waves as you have.
+# Copy to config.yaml (git-ignored) and edit paths. Relative paths are
+# relative to the config file's folder; absolute paths also work. Add as many waves as you have.
 parcellation: data/raw/gordon_sub_cere_parcels.csv   # one row per ROI, in connectome order
 network_col: NetworkNumber
 name_col: Community
@@ -35,6 +36,19 @@ model:
 inference:
   focus: [age, meanFD, "age:sex"]  # or: all
   adjust_method: BH                # BH | BY | holm
+  adjust_scope: per_covariate     # per_covariate: BH over the cells of each covariate
+                                   # global: one BH over all cells of all covariates in `family`
+  family: all                      # global only: "all" (every covariate except intercept)
+                                   # or a list, e.g. [age, sex, "age:sex"]
   alpha: 0.05
+
+# Out-of-sample validation (scripts/cross_validate.py)
+cv:
+  models: [ols, diag, blockv]      # ols = cell-mean OLS comparator
+  group_by: subject                # subject | family (siblings kept together) | site (leave-one-site-out)
+  n_splits: 5                      # ignored for group_by: site
+  family_col: rel_family_id
+  site_col: site_id_l
+  random_state: 42
 
 output_dir: results

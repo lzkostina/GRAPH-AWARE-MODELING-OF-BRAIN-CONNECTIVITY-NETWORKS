@@ -36,6 +36,22 @@ def adjust_pvalues(pvals, method="BH"):
     return out
 
 
+def adjust_pvalues_pooled(pvals_by_key, method="BH"):
+    """
+    One correction over the union of several families, e.g. all cells of
+    all covariates ("global" scope). pvals_by_key: {name: array of p}.
+    Returns {name: adjusted p}, same shapes and order.
+    """
+    keys = list(pvals_by_key)
+    arrays = [np.asarray(pvals_by_key[k], dtype=float) for k in keys]
+    adj = adjust_pvalues(np.concatenate(arrays), method=method)
+    out, start = {}, 0
+    for k, a in zip(keys, arrays):
+        out[k] = adj[start:start + a.size]
+        start += a.size
+    return out
+
+
 def testing_summary_from_z(zvals, alpha=0.05, method="BH", two_sided=True):
     zvals = np.asarray(zvals, dtype=float)
     p_raw = z_to_pvals(zvals, two_sided=two_sided)

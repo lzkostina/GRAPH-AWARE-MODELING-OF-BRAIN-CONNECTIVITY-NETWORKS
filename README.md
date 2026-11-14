@@ -62,14 +62,18 @@ That's expected at this size: this example shows the mechanics, not the inferenc
    add an entry under `waves:`.
 3. `python scripts/fit_model.py config.yaml`
 
-Interactions go under model.interactions as pairs, either [age, g] or "age:g". 
-Each term must be age or a column listed in extra_covariates. Products are 
-built from the centered columns, so the age main effect is the effect at the 
-mean of the other covariate. List the interaction itself under 
-inference.focus ("age:g"), or use focus: all. BH correction is applied 
-over cells, separately for each focus covariate.
-The outputs, `results/cells_<covariate>.csv` and `results/fit_summary.json`,
-hold cell-level summaries only.
+Interactions go under model.interactions as pairs, either [age, g] or "age:g". Each term must be age or a column listed
+in extra_covariates. Products are built from the centered columns, so the age main effect is the effect at the mean 
+of the other covariate. List the interaction itself under inference.focus ("age:g"), or use focus: all. 
+
+*Multiple testing*: by default (adjust_scope: per_covariate), the correction runs over the cells of each covariate
+separately. With adjust_scope: global, a single correction runs over all cells of all covariates listed in family 
+(all means every cell-level covariate except the intercept), so with 120 cells and 4 covariates that's one BH 
+over 480 tests. In each cells_*.csv, the p_adj/significant columns follow the chosen scope. Under global, 
+the per-covariate values are kept as p_adj_within/significant_within. multiple_testing_summary.csv counts significant
+cells per covariate, plus how many were lost or gained under the global correction. A pooled BH can also gain 
+discoveries: many strong signals in one covariate loosen the threshold for the others. 
+The outputs, results/cells_<covariate>.csv and results/fit_summary.json, hold cell-level summaries only.
 
 From Python:
 

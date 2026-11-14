@@ -1,23 +1,24 @@
-# Runs on the bundled synthetic data. From the repo root:
+# Runs on the bundled synthetic data:
 #   python scripts/fit_model.py examples/example_config.yaml
-parcellation: examples/data/parcellation.csv
+# Relative paths below are relative to THIS file's folder.
+parcellation: data/parcellation.csv
 network_col: NetworkNumber
 name_col: Community
 subject_col: Subject
 
 waves:
   - name: baseline
-    features: examples/data/features_baseline.csv
-    connectomes: examples/data/connectomes_baseline.npy
+    features: data/features_baseline.csv
+    connectomes: data/connectomes_baseline.npy
   - name: year2
-    features: examples/data/features_year2.csv
-    connectomes: examples/data/connectomes_year2.npy
+    features: data/features_year2.csv
+    connectomes: data/connectomes_year2.npy
   - name: year4
-    features: examples/data/features_year4.csv
-    connectomes: examples/data/connectomes_year4.npy
+    features: data/features_year4.csv
+    connectomes: data/connectomes_year4.npy
 
 min_waves: 2
-time_invariant: [site_id_l, sex, hisp, race_1, race_2, race_3]
+time_invariant: [site_id_l, sex, hisp, race_1, race_2, race_3, rel_family_id]
 
 model:
   type: blockv
@@ -35,6 +36,21 @@ model:
 inference:
   focus: [age, g, "age:g"]
   adjust_method: BH
+  adjust_scope: per_covariate     # per_covariate: BH over the cells of each covariate
+                                   # global: one BH over all cells of all covariates in `family`
+  family: all                      # global only: "all" (every covariate except intercept)
+                                   # or a list, e.g. [age, sex, "age:sex"]
   alpha: 0.05
 
-output_dir: examples/results
+# Out-of-sample validation (scripts/cross_validate.py)
+# NB: with 20 subjects and 15 covariates CV only shows the mechanics; the
+# models overfit (negative R^2, block-V likelihood blows up). See README.
+cv:
+  models: [ols, diag, blockv]      # ols = cell-mean OLS comparator
+  group_by: family                 # subject | family (siblings kept together) | site (leave-one-site-out)
+  n_splits: 5                      # ignored for group_by: site
+  family_col: rel_family_id
+  site_col: site_id_l
+  random_state: 42
+
+output_dir: results
