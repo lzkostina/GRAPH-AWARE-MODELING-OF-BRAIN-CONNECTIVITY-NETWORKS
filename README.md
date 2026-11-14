@@ -51,6 +51,39 @@ Results go to examples/results/. examples/make_example_data.py regenerates the d
 Only age (in about half the cells) and site have true effects. With about 20 subject clusters, the sandwich SEs are 
 badly anticonservative, so pure-noise subject-level covariates such as g can come out "significant". 
 That's expected at this size: this example shows the mechanics, not the inference.
+
+## Out of sample validation
+```bash
+python scripts/cross_validate.py config.yaml       
+```
+This refits each model on the training folds and predicts the held-out subjects, keeping all of a subject's waves 
+on the same side of the split. It uses the same model: settings as fit_model.py, interactions included.
+
+|cv.group_by	| folds                              |
+|---------------|------------------------------------|
+|subject	| k folds over subjects              |
+|family	| k folds over families (family_col) | 
+|site	| leave-one-site-out                 |
+
+Centering, site dummy coding and the reference site are recomputed from the training rows in every fold. 
+Held-out subjects are predicted from the fixed effects only (random intercept = 0).
+
+Outputs in <output_dir>/cv/:
+
+* cv_summary.csv: one row per model, with pooled and mean predictive $R^2$ (against the training edge means), RMSE, 
+held-out log-likelihood per observation, and the number of cells with R² > 0 (pooled, and in every fold).
+* cv_folds.csv: the same metrics per fold.
+* cv_cells.csv: per-cell $R^2$, RMSE and mean per-edge correlation.
+
+models: [ols, diag, blockv]: ols is the cell-mean OLS comparator. $R^2$ and RMSE see only the mean, which is almost 
+the same for all three models. Block-V vs diagonal V differ in the covariance, which only the held-out log-likelihood 
+measures (not defined for OLS). Expect small  $R^2$: covariates explain little of an individual connectome.
+
+On the bundled 20-subject example, CV only demonstrates the mechanics. With 15 covariates fit on about 40 training
+observations, the models overfit:  $R^2$ is negative, and block-V's covariance blocks are close to singular, 
+so its held-out log-likelihood is extremely negative. The tests run CV on a 300-subject synthetic panel, 
+where block-V beats diagonal V on held-out likelihood as it should.
+
 ## Running on your data
 
 1. Prepare one features CSV and one connectome `.npy` per wave. In the `.npy`,
@@ -106,14 +139,16 @@ of the same size, so plan for roughly 3×.
 ## Layout
 
 ```
-graph_aware/
+graphaware/
   cells.py     parcellation → system-pair cells
   panel.py     stack any number of waves into long format
   models.py    diagonal-V and block-V EM, LL, predictive LL, diagnostics
+  cv.py        folds (subject / family / site), train-only preprocessing, CV metrics
   ols.py       pooled cell-wise OLS, naive + clustered SE
   inference.py p-values, BH/BY/Holm
   simulate.py  synthetic panels drawn from the block-V model
-scripts/fit_model.py   config-driven run
+scripts/fit_model.py        config-driven fit
+scripts/cross_validate.py   config-driven out-of-sample validation
 tests/                 synthetic tests (no real data)
 ```
 
