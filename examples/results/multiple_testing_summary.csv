@@ -1,0 +1,4 @@
+covariate,in_global_family,sig_within,z_absmax
+age,False,4,4.571311332313079
+g,False,6,4.083965968799501
+age:g,False,0,2.74280331299481

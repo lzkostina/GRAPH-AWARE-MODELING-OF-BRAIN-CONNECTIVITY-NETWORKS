@@ -1,0 +1,67 @@
+parcellation: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/data/parcellation.csv
+network_col: NetworkNumber
+name_col: Community
+subject_col: Subject
+min_waves: 2
+time_invariant:
+- site_id_l
+- sex
+- hisp
+- race_1
+- race_2
+- race_3
+- rel_family_id
+waves:
+- name: baseline
+  features: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/results/within_between_split/features/features_baseline.csv
+  connectomes: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/data/connectomes_baseline.npy
+- name: year2
+  features: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/results/within_between_split/features/features_year2.csv
+  connectomes: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/data/connectomes_year2.npy
+- name: year4
+  features: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/results/within_between_split/features/features_year4.csv
+  connectomes: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/data/connectomes_year4.npy
+model:
+  type: blockv
+  age_col: age_within
+  extra_covariates:
+  - sleep_hours
+  - meanFD
+  - g
+  - sex
+  - hisp
+  - race_1
+  - race_2
+  - race_3
+  - ses
+  - age_between
+  interactions:
+  - - age
+    - g
+  - - age
+    - sex
+  - - age
+    - sleep_hours
+  - - g
+    - sleep_hours
+  - - age_between
+    - g
+  - - age_between
+    - sex
+  - - age_between
+    - sleep_hours
+  global_categorical:
+  - site_id_l
+  max_iter: 100
+  tol: 1.0e-06
+inference:
+  focus:
+  - age
+  - g
+  - age:g
+  - age_between
+  adjust_method: BH
+  adjust_scope: per_covariate
+  family: all
+  alpha: 0.05
+output_dir: /Users/kostina/PycharmProjects/Graphaware connectivity/examples/results/within_between_split

@@ -84,6 +84,48 @@ observations, the models overfit:  $R^2$ is negative, and block-V's covariance b
 so its held-out log-likelihood is extremely negative. The tests run CV on a 300-subject synthetic panel, 
 where block-V beats diagonal V on held-out likelihood as it should.
 
+## Benchmarks and sensitivity analyses
+
+These need statsmodels: pip install -e ".[lmm]".
+
+### Cell-averaged LMM (graphaware/lmm.py, scripts/cell_average_lmm.py)
+
+```bash
+python scripts/cell_average_lmm.py config.yaml
+```
+
+For each cell, the edges are averaged with equal weights, and an ordinary LMM with a subject random intercept is fit by REML (statsmodels MixedLM). It uses the same design as the main model; site dummies get cell-specific effects here. Wald z come from the model-based SEs. Multiple testing follows inference.adjust_scope and family. With global, one BH covers all cells × covariates. Output goes to <output_dir>/cell_average_lmm/, plus lmm_fit_info.csv with the variance components and convergence per cell. lmm: {strict: false} keeps the first optimizer's fit even when it raises convergence warnings, which is faster.
+
+The functions can also be called step by step from a notebook:
+
+```python
+from graph_aware.lmm import cell_means, build_exog, fit_all_cells, wald_table, wald_table_global
+est, se, info = fit_all_cells(cell_means(Y, edges_per_cell), build_exog(X, Z_site), subject_id)
+tables = wald_table_global(est, se, x_names)          # one BH over cells x all covariates
+```
+Within/between split of age (scripts/within_between.py)
+
+```bash
+python scripts/within_between.py config.yaml
+```
+
+```yaml
+within_between:
+  form: split            # split: age = within slope, age_between = between slope
+                         # mundlak: age = within slope, age_between = between minus within
+  interact_between: true # repeat age interactions with age_between
+  lmm: true              # also run the cell-averaged LMM on the same split
+```
+
+Each subject's age is split into their person-mean age and the deviation from it, and the graph-aware model is refit. With mundlak, the z of age_between tests, per cell, whether the within and between slopes differ. Use the LMM tables for age_between. The within slope is fine from either model. 
+
+Comparing two result tables (scripts/compare_cells.py)
+
+```bash
+python scripts/compare_cells.py results/cells_age.csv results/cell_average_lmm/cells_age.csv --names graph_aware lmm
+```
+This reports the overlap of significant cells (Jaccard), sign agreement, correlations of estimates and z, and the cells significant in only one table.
+
 ## Running on your data
 
 1. Prepare one features CSV and one connectome `.npy` per wave. In the `.npy`,
@@ -144,11 +186,15 @@ graphaware/
   panel.py     stack any number of waves into long format
   models.py    diagonal-V and block-V EM, LL, predictive LL, diagnostics
   cv.py        folds (subject / family / site), train-only preprocessing, CV metrics
+  lmm.py       cell-averaged LMM benchmark, Wald tables (per-covariate and global BH)
   ols.py       pooled cell-wise OLS, naive + clustered SE
   inference.py p-values, BH/BY/Holm
   simulate.py  synthetic panels drawn from the block-V model
 scripts/fit_model.py        config-driven fit
 scripts/cross_validate.py   config-driven out-of-sample validation
+scripts/cell_average_lmm.py cell-averaged LMM benchmark
+scripts/within_between.py   within/between split of age
+scripts/compare_cells.py    compare two cells_*.csv tables
 tests/                 synthetic tests (no real data)
 ```
 

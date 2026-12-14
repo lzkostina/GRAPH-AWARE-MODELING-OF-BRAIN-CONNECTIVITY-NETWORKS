@@ -4,6 +4,7 @@ graph_aware/__init__.py
 graph_aware/cells.py
 graph_aware/cv.py
 graph_aware/inference.py
+graph_aware/lmm.py
 graph_aware/models.py
 graph_aware/ols.py
 graph_aware/panel.py

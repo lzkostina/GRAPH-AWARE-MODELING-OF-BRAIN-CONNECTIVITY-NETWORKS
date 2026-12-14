@@ -20,7 +20,8 @@
       "hisp": 0,
       "race_1": 0,
       "race_2": 0,
-      "race_3": 0
+      "race_3": 0,
+      "rel_family_id": 0
     }
   },
   "d": 0.002466113314570245,
@@ -46,5 +47,11 @@
     "site_id_l_site03": 0.01916549423741216
   },
   "log_likelihood": 1828.2402549515523,
-  "n_iter": 42
+  "n_iter": 42,
+  "multiple_testing": {
+    "method": "BH",
+    "alpha": 0.05,
+    "scope": "per_covariate",
+    "family": null
+  }
 }

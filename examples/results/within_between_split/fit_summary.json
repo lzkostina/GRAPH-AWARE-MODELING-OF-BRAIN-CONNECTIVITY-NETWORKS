@@ -1,0 +1,61 @@
+{
+  "model": "GraphAwareBlockVEM",
+  "panel": {
+    "n_subjects": 19,
+    "n_obs": 50,
+    "obs_per_wave": {
+      "baseline": 19,
+      "year2": 16,
+      "year4": 15
+    },
+    "waves_per_subject": [
+      0,
+      0,
+      7,
+      12
+    ],
+    "harmonized": {
+      "site_id_l": 0,
+      "sex": 0,
+      "hisp": 0,
+      "race_1": 0,
+      "race_2": 0,
+      "race_3": 0,
+      "rel_family_id": 0
+    }
+  },
+  "d": 0.0031913780892016312,
+  "covariates": [
+    "intercept",
+    "age",
+    "sleep_hours",
+    "meanFD",
+    "g",
+    "sex",
+    "hisp",
+    "race_1",
+    "race_2",
+    "race_3",
+    "ses",
+    "age_between",
+    "age:g",
+    "age:sex",
+    "age:sleep_hours",
+    "g:sleep_hours",
+    "age_between:g",
+    "age_between:sex",
+    "age_between:sleep_hours"
+  ],
+  "global_covariates": {
+    "site_id_l_site02": -0.027541388313263318,
+    "site_id_l_site03": 0.0349562514718426
+  },
+  "log_likelihood": 1886.7522190126763,
+  "n_iter": 94,
+  "multiple_testing": {
+    "method": "BH",
+    "alpha": 0.05,
+    "scope": "per_covariate",
+    "family": null
+  }
+}
