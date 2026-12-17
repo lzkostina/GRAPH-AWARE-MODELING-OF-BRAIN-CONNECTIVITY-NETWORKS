@@ -135,7 +135,48 @@ This reports the overlap of significant cells (Jaccard), sign agreement, correla
    `NetworkNumber` and `Community` columns.
 2. Run `cp config.example.yaml config.yaml` and edit the paths. To add a wave,
    add an entry under `waves:`.
-3. `python scripts/fit_model.py config.yaml`
+3. `python scripts/prepare_data.py config.yaml` (once; see *Data cache* below)
+4. `python scripts/fit_model.py config.yaml`
+
+### Data cache
+
+`prepare_data.py` reads the raw waves once and writes `cache:` (default
+`cache/` next to the config). Every script with `cache:` in its config then
+reads the cache instead of the raw files; without `cache:` they read the raw
+files as before. Results from the cache are bitwise identical to the raw path
+(`tests/test_data_cache.py`).
+
+| file | contents |
+|---|---|
+| `Y_edges.npy` | (N_obs, E) float64, memory-mapped; only the graph-aware fits read it |
+| `Ybar.npy` | (N_obs, C) cell means; the LMM, change scores and permutations use only this |
+| `panel.csv` | subject_id, wave, raw covariates, `age_between` / `age_within` (after `min_waves`) |
+| `cells.npz` | cell structure and labels |
+| `manifest.json` | sizes, settings hash, input fingerprints, checksums, fingerprint |
+
+Covariates stay raw in `panel.csv`: the model code centers them, and CV must
+center on training rows only. `Y_edges` is float64 because the models compute
+in float64; float32 would mean a second full copy in memory at fit time.
+
+The cache is refused, with the reason, if the config's data settings
+(`waves`, `min_waves`, `time_invariant`, column names) or the raw inputs
+changed since it was built; `--overwrite` rebuilds and `--check` only checks.
+It can be copied to another machine without the raw files. Every script writes
+`data_manifest.json` (with the cache fingerprint) and `config_used.yaml` next
+to its results.
+
+At ABCD size (2 waves, 87,153 edges) the cache takes about 3.3 GB of disk and
+builds in under a minute with about 0.3 GB of working memory.
+
+From a notebook:
+
+```python
+from graph_aware.data import load_cache
+D = load_cache("cache/")       # instant: Y_edges is memory-mapped
+P, cs, labels = D.panel, D.cells, D.labels
+Ybar = D.Ybar                  # (N_obs, C)
+age_within = P.covariates["age_within"].to_numpy()
+```
 
 Interactions go under model.interactions as pairs, either [age, g] or "age:g". Each term must be age or a column listed
 in extra_covariates. Products are built from the centered columns, so the age main effect is the effect at the mean 
@@ -181,7 +222,8 @@ of the same size, so plan for roughly 3×.
 ## Layout
 
 ```
-graphaware/
+graph_aware/
+  data.py      shared data cache: prepare_cache / load_cache / load_data
   cells.py     parcellation → system-pair cells
   panel.py     stack any number of waves into long format
   models.py    diagonal-V and block-V EM, LL, predictive LL, diagnostics
@@ -190,6 +232,7 @@ graphaware/
   ols.py       pooled cell-wise OLS, naive + clustered SE
   inference.py p-values, BH/BY/Holm
   simulate.py  synthetic panels drawn from the block-V model
+scripts/prepare_data.py     build the shared data cache (run once)
 scripts/fit_model.py        config-driven fit
 scripts/cross_validate.py   config-driven out-of-sample validation
 scripts/cell_average_lmm.py cell-averaged LMM benchmark

@@ -1,0 +1,58 @@
+# Copy to config.yaml (git-ignored) and edit paths. Relative paths are
+# relative to the config file's folder; absolute paths also work. Add as many waves as you have.
+parcellation: data/raw/gordon_sub_cere_parcels.csv   # one row per ROI, in connectome order
+network_col: NetworkNumber
+name_col: Community
+subject_col: Subject
+
+# Per wave: features CSV (one row per subject, with subject_col) and a
+# connectome .npy of shape (n_subjects, E) whose row i matches CSV row i.
+# E = R(R-1)/2, upper triangle in np.triu_indices(R, k=1) order.
+waves:
+  - name: baseline
+    features: data/processed/features_baseline.csv
+    connectomes: data/processed/connectomes_baseline.npy
+  - name: year2
+    features: data/processed/features_year2.csv
+    connectomes: data/processed/connectomes_year2.npy
+  - name: year4
+    features: data/processed/features_year4.csv
+    connectomes: data/processed/connectomes_year4.npy
+
+min_waves: 2                       # drop subjects seen in fewer waves
+time_invariant: [site_id_l, sex]   # set to first observed wave within subject
+
+model:
+  type: blockv                     # blockv | diag
+  age_col: age                     # months; centered at pooled mean
+  extra_covariates: [sex, meanFD]  # cell-specific effects (centered)
+  interactions:                    # pairs of age / extra_covariates; built from the
+    - [age, sex]                   # centered columns. Also accepted: "age:sex"
+  global_categorical: [site_id_l]  # dummy-coded, one shared effect on all edges
+  global_numeric: []
+  max_iter: 50
+  tol: 1.0e-6
+
+inference:
+  focus: [age, meanFD, "age:sex"]  # or: all
+  adjust_method: BH                # BH | BY | holm
+  adjust_scope: per_covariate     # per_covariate: BH over the cells of each covariate
+                                   # global: one BH over all cells of all covariates in `family`
+  family: all                      # global only: "all" (every covariate except intercept)
+                                   # or a list, e.g. [age, sex, "age:sex"]
+  alpha: 0.05
+
+# Out-of-sample validation (scripts/cross_validate.py)
+cv:
+  models: [ols, diag, blockv]      # ols = cell-mean OLS comparator
+  group_by: subject                # subject | family (siblings kept together) | site (leave-one-site-out)
+  n_splits: 5                      # ignored for group_by: site
+  family_col: rel_family_id
+  site_col: site_id_l
+  random_state: 42
+
+# Shared data cache (python scripts/prepare_data.py config.yaml). With this line
+# every script reads the cache instead of the raw waves; remove it to use the raw files.
+cache: cache
+
+output_dir: results

@@ -13,32 +13,13 @@ import pandas as pd
 import yaml
 
 import graph_aware as G
+from graph_aware import data as D
 
 
-def resolve_paths(cfg, config_path):
-    """Make relative paths relative to the config file's folder (not the
-    current directory), so the script works from anywhere. Then check that
-    every input exists and list all missing ones at once."""
-    base = Path(config_path).resolve().parent
-
-    def fix(p):
-        p = Path(p).expanduser()
-        return p if p.is_absolute() else base / p
-
-    cfg["parcellation"] = fix(cfg["parcellation"])
-    for w in cfg["waves"]:
-        w["features"], w["connectomes"] = fix(w["features"]), fix(w["connectomes"])
-    cfg["output_dir"] = fix(cfg.get("output_dir", "results"))
-
-    needed = [cfg["parcellation"]] + [w[k] for w in cfg["waves"] for k in ("features", "connectomes")]
-    missing = [str(p) for p in needed if not p.exists()]
-    if missing:
-        msg = "Input files not found:\n  " + "\n  ".join(missing)
-        msg += f"\n(relative paths are read relative to the config folder: {base})"
-        if "examples" in base.parts:
-            msg += "\nFor the bundled example, regenerate the data with:\n  python examples/make_example_data.py"
-        raise SystemExit(msg)
-    return cfg
+def resolve_paths(cfg, config_path, require_inputs=True):
+    """Relative paths are relative to the config file's folder (kept here for
+    the other scripts; the logic lives in graph_aware.data)."""
+    return D.resolve_paths(cfg, config_path, require_inputs=require_inputs)
 
 
 def load_waves(cfg):
@@ -49,6 +30,21 @@ def load_waves(cfg):
         waves.append({"features": f, "connectomes": Y})
         names.append(w["name"])
     return waves, names
+
+
+def load_config(config_path=None):
+    """CLI / notebook entry: resolve the config path, read it."""
+    if config_path is None:
+        ap = argparse.ArgumentParser()
+        ap.add_argument("config", nargs="?", default="config.yaml",
+                        help="path to YAML config (default: ./config.yaml)")
+        config_path = ap.parse_known_args()[0].config
+    if not Path(config_path).exists():
+        raise SystemExit(f"Config not found: {Path(config_path).resolve()}\n"
+                         f"Copy config.example.yaml to config.yaml and edit the paths, "
+                         f"or pass the path explicitly.")
+    print(f"Using config: {Path(config_path).resolve()}")
+    return D.read_config(config_path)
 
 
 def build_inputs(P, mcfg):
@@ -96,29 +92,16 @@ def parse_interactions(mcfg, extra_cols):
 
 def main(config_path=None):
     """Run from the shell (python scripts/fit_model.py [config.yaml]) or from
-    Python/Jupyter (main("config.yaml")). Defaults to ./config.yaml."""
-    if config_path is None:
-        ap = argparse.ArgumentParser()
-        ap.add_argument("config", nargs="?", default="config.yaml",
-                        help="path to YAML config (default: ./config.yaml)")
-        config_path = ap.parse_known_args()[0].config
-    if not Path(config_path).exists():
-        raise SystemExit(f"Config not found: {Path(config_path).resolve()}\n"
-                         f"Copy config.example.yaml to config.yaml and edit the paths, "
-                         f"or pass the path explicitly.")
-    print(f"Using config: {Path(config_path).resolve()}")
-    cfg = resolve_paths(yaml.safe_load(open(config_path)), config_path)
-    out = cfg["output_dir"]; out.mkdir(parents=True, exist_ok=True)
+    Python/Jupyter (main("config.yaml")). Defaults to ./config.yaml.
+    Uses the prepared cache when the config has `cache:`."""
+    cfg = load_config(config_path)
+    return run(cfg, D.load_data(cfg))
 
-    waves, names = load_waves(cfg)
-    P = G.stack_waves(waves, subject_col=cfg.get("subject_col", "Subject"), wave_names=names,
-                      min_waves=cfg.get("min_waves", 2),
-                      time_invariant=cfg.get("time_invariant", []))
 
-    regions = pd.read_csv(cfg["parcellation"], keep_default_na=False)  # Gordon "None" network must not become NaN
-    ncol, mcol = cfg.get("network_col", "NetworkNumber"), cfg.get("name_col", "Community")
-    cs = G.build_cells_from_gordon(regions, P.Y.shape[1], network_col=ncol)
-    labels = G.cell_labels_from_gordon(regions, cs, ncol, mcol)
+def run(cfg, data):
+    """Fit and write results for an already loaded dataset (graph_aware.data.Dataset)."""
+    out = Path(cfg["output_dir"]); out.mkdir(parents=True, exist_ok=True)
+    P, cs, labels = data.panel, data.cells, data.labels
 
     mcfg = cfg.get("model", {})
     age, extra, extra_cols, Zg, g_names = build_inputs(P, mcfg)
@@ -202,9 +185,12 @@ def main(config_path=None):
                "log_likelihood": model.log_likelihood_history[-1][1],
                "n_iter": len(model.log_likelihood_history),
                "multiple_testing": {"method": method, "alpha": alpha, "scope": scope,
-                                    "family": family or None}}
+                                    "family": family or None},
+               "data": data.source}
     json.dump(summary, open(out / "fit_summary.json", "w"), indent=2, default=int)
+    D.record_run(out, cfg, data)
     print(f"Results written to {out}/")
+    return model
 
 
 if __name__ == "__main__":
