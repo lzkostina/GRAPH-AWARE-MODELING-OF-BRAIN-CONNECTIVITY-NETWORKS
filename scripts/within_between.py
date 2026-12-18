@@ -56,6 +56,26 @@ def _load(name):
 fm = _load("fit_model")
 
 
+def derive(cfg, form):
+    """Model and inference settings for the split / mundlak refit (used by
+    scripts/permutation_null.py too). Needs age_within / age_between in the panel."""
+    wcfg = cfg.get("within_between", {}) or {}
+    mcfg = dict(cfg.get("model", {}) or {})
+    extra = list(mcfg.get("extra_covariates", []) or [])
+    inter = fm.parse_interactions(mcfg, extra)
+    if form == "split":
+        mcfg["age_col"] = "age_within"
+    mcfg["extra_covariates"] = extra + ["age_between"]
+    if wcfg.get("interact_between", True):
+        inter = inter + [("age_between", b if a == "age" else a) for a, b in inter if "age" in (a, b)]
+    mcfg["interactions"] = [list(x) for x in inter]
+    icfg = dict(cfg.get("inference", {}) or {})
+    focus = icfg.get("focus", ["age"])
+    if focus != "all" and "age_between" not in focus:
+        icfg["focus"] = list(focus) + ["age_between"]
+    return mcfg, icfg
+
+
 def main(config_path=None):
     cfg = fm.load_config(config_path)
     return run(cfg, D.load_data(cfg))
@@ -67,8 +87,7 @@ def run(cfg, data):
     if form not in ("split", "mundlak"):
         raise ValueError("within_between.form must be 'split' or 'mundlak'")
 
-    mcfg = dict(cfg.get("model", {}))
-    age_col = mcfg.get("age_col", "age")
+    age_col = (cfg.get("model", {}) or {}).get("age_col", "age")
     subj = cfg.get("subject_col", "Subject")
     out = Path(cfg["output_dir"]) / f"within_between_{form}"
     out.mkdir(parents=True, exist_ok=True)
@@ -80,19 +99,7 @@ def run(cfg, data):
         P.covariates = P.covariates.drop(columns=list(D.SPLIT_COLS))
     D.add_age_split(P, subj, age_col)
 
-    extra = list(mcfg.get("extra_covariates", []) or [])
-    inter = fm.parse_interactions(mcfg, extra)
-    if form == "split":
-        mcfg["age_col"] = "age_within"
-    mcfg["extra_covariates"] = extra + ["age_between"]
-    if wcfg.get("interact_between", True):
-        inter = inter + [("age_between", b if a == "age" else a) for a, b in inter if "age" in (a, b)]
-    mcfg["interactions"] = [list(x) for x in inter]
-
-    icfg = dict(cfg.get("inference", {}))
-    focus = icfg.get("focus", ["age"])
-    if focus != "all" and "age_between" not in focus:
-        icfg["focus"] = list(focus) + ["age_between"]
+    mcfg, icfg = derive(cfg, form)
 
     new = {k: v for k, v in cfg.items() if k not in ("within_between", "cv")}
     new.update({"model": mcfg, "inference": icfg, "output_dir": out})

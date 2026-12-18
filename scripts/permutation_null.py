@@ -16,10 +16,19 @@ Config block (all optional):
       methods: [lmm, change] # cell-mean LMM and the model-free referee
       within: site_id_l      # shuffle children only within this (time-invariant) column; null = all
       n_jobs: -1             # parallel permutations for the fast methods (-1 = all cores)
+      mode: age              # age | between
       graph_aware_B: 0       # > 0: also fit the graph-aware model (model.type) on
                              #   permutations 0..graph_aware_B, one at a time (slow, ~full memory)
 
-Significance per permutation = cells of `age` significant after
+With `mode: between` the age split is used instead (split form, as in
+within_between.py: age_within + age_between, age interactions repeated with
+age_between): person-mean ages are shuffled between children with the same
+number of visits in the same site, deviations kept, and `age_between` is
+tested. That is the null "no between-child age effect"; it is not a null for
+the Mundlak contextual effect. Only lmm (and graph_aware) apply. Output goes
+to permutation_null_between/.
+
+Significance per permutation = cells of the tested term significant after
 inference.adjust_method over the 120 cells at inference.alpha (per-covariate
 scope, whatever inference.adjust_scope says).
 
@@ -28,7 +37,9 @@ Writes to <output_dir>/permutation_null/:
                       a rerun resumes where it stopped)
   perm_counts.csv     significant cells and max|z| per permutation and method
   perm_summary.csv    per method: observed count, null mean / max, P(any
-                      significant), 95% max|z| threshold, family-wise count
+                      significant), 95% max|z| threshold, family-wise count,
+                      per-test rejection rate at alpha (unadjusted; should be
+                      alpha under the null) and its SD across permutations
   perm_cells_<m>.csv  per cell: observed z, permutation p, max-T adjusted p
 """
 import argparse
@@ -44,8 +55,14 @@ from graph_aware import permutation as PM
 from graph_aware.cv import fold_inputs
 
 _here = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("fit_model", _here / "fit_model.py")
-fm = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(fm)
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, _here / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+
+
+fm = _load("fit_model")
+wb = _load("within_between")
 
 FAST = ("lmm", "change")
 
@@ -114,7 +131,14 @@ def run(cfg, data, args=None):
     adj, alpha = icfg.get("adjust_method", "BH"), float(icfg.get("alpha", 0.05))
     strict = bool((cfg.get("lmm", {}) or {}).get("strict", False))
 
-    out = Path(cfg["output_dir"]) / pcfg.get("subdir", "permutation_null")
+    mode = pcfg.get("mode", "age")
+    if mode not in ("age", "between"):
+        raise ValueError("permutation.mode must be 'age' or 'between'")
+    if mode == "between" and "change" in methods:
+        methods = [m for m in methods if m != "change"]
+        print("  mode between: the change-score referee does not apply (between effects difference out)")
+    out = Path(cfg["output_dir"]) / pcfg.get("subdir", "permutation_null" if mode == "age"
+                                             else "permutation_null_between")
     out.mkdir(parents=True, exist_ok=True)
     zfile = out / "perm_z.csv"
     if getattr(args, "fresh", False) and zfile.exists():
@@ -123,11 +147,20 @@ def run(cfg, data, args=None):
 
     P, cs, labels = data.panel, data.cells, data.labels
     mcfg = cfg.get("model", {}) or {}
+    focus = "age"
+    if mode == "between":
+        subj, age_col = cfg.get("subject_col", "Subject"), mcfg.get("age_col", "age")
+        cached = (data.manifest.get("age_split") or {}).get("age_col")
+        if cached is not None and cached != age_col:
+            P.covariates = P.covariates.drop(columns=list(D.SPLIT_COLS))
+        D.add_age_split(P, subj, age_col)
+        mcfg = wb.derive(cfg, "split")[0]
+        focus = "age_between"
     inter = fm.parse_interactions(mcfg, mcfg.get("extra_covariates", []) or [])
     inp = fold_inputs(P, mcfg, np.ones(P.N_obs, bool))          # same design as cell_average_lmm.py
     strata = _strata(P, pcfg.get("within", "site_id_l" if "site_id_l" in P.covariates else None))
     n_strata = 1 if strata is None else len(np.unique(strata))
-    print(f"Permutation null for age: B={B}, methods={methods}"
+    print(f"Permutation null for {focus}: B={B}, methods={methods}"
           + (f" + graph_aware (B={ga_B})" if ga_B else "")
           + f", shuffling children within {pcfg.get('within', 'site_id_l') if strata is not None else 'the whole sample'}"
           f" ({n_strata} groups), {adj} at {alpha}")
@@ -144,7 +177,7 @@ def run(cfg, data, args=None):
         Ybar = data.Ybar
         jobs = (delayed(PM.one_permutation)(b, seed, inp["age"], inp["extra"], inp["extra_cols"], inter,
                                             inp["Zg"], Ybar, P.subject_id, P.wave, strata,
-                                            [m for m in methods if b not in have[m]], strict)
+                                            [m for m in methods if b not in have[m]], strict, mode)
                 for b in todo)
         t0, n = time.time(), 0
         for b, zs in Parallel(n_jobs=n_jobs, return_as="generator_unordered")(jobs):
@@ -165,17 +198,24 @@ def run(cfg, data, args=None):
             cls = {"blockv": fm.G.GraphAwareBlockVEM, "diag": fm.G.GraphAwareRandomInterceptEM}[mcfg.get("type", "blockv")]
             t0 = time.time()
             for i, b in enumerate(ga_todo, 1):
-                ab = age if b == 0 else PM.permute_age(age, P.subject_id, P.wave, PM.perm_rng(seed, b), strata)
+                ab, exb = age, extra
+                if b and mode == "age":
+                    ab = PM.permute_age(age, P.subject_id, P.wave, PM.perm_rng(seed, b), strata)
+                elif b:
+                    k = extra_cols.index("age_between")
+                    exb = np.array(extra, copy=True)
+                    col = PM.permute_between(exb[:, k], P.subject_id, P.wave, PM.perm_rng(seed, b), strata)
+                    exb[:, k] = col - col.mean()
                 print(f"\n  graph_aware ({cls.__name__}) {'observed' if b == 0 else f'perm {b}'} "
                       f"[{i}/{len(ga_todo)}]")
                 model = cls(Y=P.Y, age=ab, subject_id=P.subject_id,
                             cell_id_of_edge=cs.cell_id_of_edge, edges_per_cell=cs.edges_per_cell,
-                            extra_covariates=extra, covariate_names=extra_cols or None,
+                            extra_covariates=exb, covariate_names=extra_cols or None,
                             global_covariates=Zg, global_covariate_names=g_names or None,
                             interaction_specs=inter, max_iter=mcfg.get("max_iter", 50),
                             tol=float(mcfg.get("tol", 1e-6)))
                 model.fit()
-                z = model.diagnostics(focus="age", adjust_method=adj, alpha=alpha)["focus_z"]
+                z = model.diagnostics(focus=focus, adjust_method=adj, alpha=alpha)["focus_z"]
                 _append(zfile, b, "graph_aware", np.asarray(z, float))
                 el = time.time() - t0
                 print(f"  graph_aware {'observed' if b == 0 else f'perm {b}'}: "
@@ -204,12 +244,14 @@ def run(cfg, data, args=None):
     summary = pd.DataFrame(rows)
     summary.to_csv(out / "perm_summary.csv", index=False)
     pd.DataFrame(count_rows).to_csv(out / "perm_counts.csv", index=False)
-    print(f"\nAge, {adj} at {alpha} over {cs.C} cells:")
+    print(f"\n{focus}, {adj} at {alpha} over {cs.C} cells:")
     for r in rows:
         print(f"  {r['method']:>11s}: observed {r['observed_sig']:3d} cells | null mean "
               f"{r['null_mean_sig']:.2f}, max {r['null_max_sig']}, P(any) {r['p_any_sig']:.2f} "
               f"over {r['n_perm']} perms | 95% null max|z| {r['maxz_threshold']:.2f} -> "
-              f"{r['fwer_sig']} cells family-wise")
+              f"{r['fwer_sig']} cells family-wise | per-test rejection at {alpha}: "
+              f"null {r['null_reject_rate']:.3f} (SD {r['null_reject_rate_sd']:.3f}), "
+              f"observed {r['observed_reject_rate']:.3f}")
     print(f"Results written to {out}/")
     return summary
 

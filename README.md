@@ -149,11 +149,21 @@ permutation:
   graph_aware_B: 0
 ```
 
+`mode: between` tests the between-child age slope instead (split form, as in
+`within_between.py`): person-mean ages are shuffled between children with the
+same number of visits within site, deviations kept, and `age_between` is
+tested; output in `permutation_null_between/`. This is the null for "no
+between-child age effect", not for the Mundlak contextual effect (between
+slope = within slope); the contextual test's calibration is checked on
+synthetic data (`tests/test_lmm.py`, `tests/test_within_between_perm.py`).
+
 Results go to `<output_dir>/permutation_null/`. `perm_z.csv` is appended after
 every permutation, so an interrupted run resumes; a larger B adds only the new
 permutations. `perm_summary.csv` gives, per method, the observed count, the
 null mean and maximum, P(any significant cell), the 95% null max|z| and the
-number of cells significant family-wise (max-T); `perm_cells_<method>.csv`
+number of cells significant family-wise (max-T), and the per-test rejection
+rate at alpha (unadjusted; alpha under the null) with its SD across
+permutations; `perm_cells_<method>.csv`
 gives per-cell permutation and max-T p-values. A calibrated method has a null
 mean near 0.
 

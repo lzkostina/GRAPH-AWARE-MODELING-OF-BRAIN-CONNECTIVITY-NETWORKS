@@ -16,6 +16,15 @@ rebuilt from the permuted age. (No age effect also means no other systematic
 change between visits: the models have no wave term.) With covariates this is
 the simple permutation of age; Freedman-Lane is not implemented.
 
+A second scheme, permute_between, shuffles a child-level value (for example
+person-mean age) between children with the same number of visits in the same
+stratum, keeping everything else, including each child's deviations from
+their mean age. It is the null for "no between-child age effect" (the
+age_between slope in the split form). It is NOT a null for the Mundlak
+contextual effect (between slope = within slope): with a within-child age
+effect, shuffled person means have between slope 0, so their contextual
+effect is minus the within slope.
+
 Fast methods, all on cell means (Ybar):
   lmm     cell-averaged LMM with a subject random intercept (graph_aware.lmm)
   change  model-free referee. Every child seen exactly twice: change scores,
@@ -74,6 +83,28 @@ def permute_age(age, subject_id, wave, rng, strata=None, _cache=None):
 def perm_rng(seed, b):
     """Independent, reproducible stream for permutation b (b = 0: observed data)."""
     return np.random.default_rng([int(seed), int(b)])
+
+
+def permute_between(values, subject_id, wave, rng, strata=None, _cache=None):
+    """
+    values (N_obs,) constant within child (e.g. person-mean age). Each child
+    gets the value of another child with the same number of visits in the same
+    stratum. Returns (N_obs,).
+    """
+    values = np.asarray(values, dtype=np.float64)
+    groups = _cache if _cache is not None else _visits_by_count(subject_id, wave)
+    out = np.empty_like(values)
+    for T, (kids, rows) in groups.items():
+        v = values[rows[:, 0]]
+        if not np.allclose(values[rows], v[:, None]):
+            raise ValueError("permute_between: values vary within child")
+        lab = np.zeros(len(kids), int) if strata is None else np.asarray(strata)[kids]
+        src = np.arange(len(kids))
+        for s in np.unique(lab):
+            idx = np.flatnonzero(lab == s)
+            src[idx] = rng.permutation(idx)
+        out[rows] = v[src][:, None]
+    return out
 
 
 # ── fast methods ─────────────────────────────────────────────────────────
@@ -143,15 +174,34 @@ def sig_count(z, method="BH", alpha=0.05):
 
 
 def one_permutation(b, seed, age, extra, extra_cols, interactions, Zg, Ybar,
-                    subject_id, wave, strata, methods, strict=False):
-    """Fast methods on permutation b (b = 0: observed). Returns (b, {method: z})."""
-    a = age if b == 0 else permute_age(age, subject_id, wave, perm_rng(seed, b), strata)
-    X, names = build_design_matrix(a, extra, extra_cols, interactions)
-    j = names.index("age")
+                    subject_id, wave, strata, methods, strict=False, mode="age"):
+    """
+    Fast methods on permutation b (b = 0: observed). Returns (b, {method: z}).
+    mode "age":     permute age (permute_age), test `age`.
+    mode "between": `age` is the within part and extra holds `age_between`;
+                    permute age_between between children (permute_between),
+                    test `age_between`. The change referee does not apply.
+    """
+    a, ex = age, extra
+    if mode == "age":
+        focus = "age"
+        if b:
+            a = permute_age(age, subject_id, wave, perm_rng(seed, b), strata)
+    elif mode == "between":
+        focus = "age_between"
+        k = list(extra_cols).index("age_between")
+        if b:
+            ex = np.array(extra, dtype=np.float64, copy=True)
+            col = permute_between(ex[:, k], subject_id, wave, perm_rng(seed, b), strata)
+            ex[:, k] = col - col.mean()
+    else:
+        raise ValueError("mode must be 'age' or 'between'")
+    X, names = build_design_matrix(a, ex, extra_cols, interactions)
+    j = names.index(focus)
     out = {}
     if "lmm" in methods:
         out["lmm"] = lmm_z(Ybar, build_exog(X, Zg), subject_id, j, strict=strict)
-    if "change" in methods:
+    if "change" in methods and mode == "age":
         out["change"] = change_z(Ybar, X, subject_id, wave, j)[0]
     return b, out
 
@@ -161,6 +211,9 @@ def summarize(z_by_perm, method="BH", alpha=0.05):
     z_by_perm: (B+1, C), row 0 = observed. Returns (summary dict, per-cell dict).
     Per cell: permutation p = (1 + #{b: |z_b| >= |z_obs|}) / (B + 1), and the
     max-T (family-wise) adjusted version using max_c |z_b|.
+    Per-test rejection rate: share of cells with unadjusted p < alpha; under the
+    null its mean over permutations should be alpha, and its SD across
+    permutations shows how much the 120 correlated tests move together.
     """
     Z = np.asarray(z_by_perm, dtype=float)
     obs, null = Z[0], Z[1:]
@@ -171,6 +224,8 @@ def summarize(z_by_perm, method="BH", alpha=0.05):
     a_obs = np.abs(obs)
     p_perm = (1 + (np.abs(null) >= a_obs[None, :]).sum(axis=0)) / (B + 1)
     p_maxt = (1 + (maxz[:, None] >= a_obs[None, :]).sum(axis=0)) / (B + 1)
+    rate = lambda z: float(np.mean(z_to_pvals(z[np.isfinite(z)]) < alpha))
+    rates = np.array([rate(z) for z in null])
     summary = {
         "observed_sig": sig_count(obs, method, alpha),
         "n_perm": B,
@@ -179,5 +234,8 @@ def summarize(z_by_perm, method="BH", alpha=0.05):
         "p_any_sig": float((counts > 0).mean()) if B else np.nan,
         "maxz_threshold": thr,
         "fwer_sig": int((p_maxt < alpha).sum()) if B else np.nan,
+        "observed_reject_rate": rate(obs),
+        "null_reject_rate": float(rates.mean()) if B else np.nan,
+        "null_reject_rate_sd": float(rates.std(ddof=1)) if B > 1 else np.nan,
     }
     return summary, {"z": obs, "p_perm": p_perm, "p_maxT": p_maxt}
