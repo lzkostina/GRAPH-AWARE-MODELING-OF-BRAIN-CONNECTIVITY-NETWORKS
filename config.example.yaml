@@ -51,6 +51,15 @@ cv:
   site_col: site_id_l
   random_state: 42
 
+# Permutation null for age (python scripts/permutation_null.py config.yaml)
+permutation:
+  B: 200
+  seed: 0
+  methods: [lmm, change]           # cell-mean LMM, model-free referee
+  within: site_id_l                # shuffle children within site; null = whole sample
+  n_jobs: -1                       # all cores
+  graph_aware_B: 0                 # e.g. 20: graph-aware fits on the first 20 permutations (slow)
+
 # Shared data cache (python scripts/prepare_data.py config.yaml). With this line
 # every script reads the cache instead of the raw waves; remove it to use the raw files.
 cache: cache

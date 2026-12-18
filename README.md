@@ -119,6 +119,44 @@ within_between:
 
 Each subject's age is split into their person-mean age and the deviation from it, and the graph-aware model is refit. With mundlak, the z of age_between tests, per cell, whether the within and between slopes differ. Use the LMM tables for age_between. The within slope is fine from either model. 
 
+### Permutation null for age (graph_aware/permutation.py, scripts/permutation_null.py)
+
+```bash
+python scripts/permutation_null.py config.yaml --B 3     # quick test
+python scripts/permutation_null.py config.yaml           # B from the config (default 200)
+```
+
+Each permutation shuffles every child's ages among the child's own visits,
+then gives each child the shuffled trajectory of another child with the same
+number of visits in the same site (`permutation.within`). Shuffling between
+children alone is not a null for a longitudinal age effect. Brain data and the
+other covariates stay put; age interactions are rebuilt from the permuted age.
+Works for any number of waves and for unbalanced panels.
+
+Methods on cell means, run in parallel over permutations (joblib):
+`lmm` (cell-averaged LMM) and `change`, the model-free referee: change scores
+with HC1 SEs when every child has two visits, within-child fixed-effects OLS
+with child-clustered SEs otherwise. `graph_aware_B: 20` adds graph-aware fits
+on the first 20 permutations, one at a time.
+
+```yaml
+permutation:
+  B: 200
+  seed: 0
+  methods: [lmm, change]
+  within: site_id_l       # null: shuffle children across the whole sample
+  n_jobs: -1
+  graph_aware_B: 0
+```
+
+Results go to `<output_dir>/permutation_null/`. `perm_z.csv` is appended after
+every permutation, so an interrupted run resumes; a larger B adds only the new
+permutations. `perm_summary.csv` gives, per method, the observed count, the
+null mean and maximum, P(any significant cell), the 95% null max|z| and the
+number of cells significant family-wise (max-T); `perm_cells_<method>.csv`
+gives per-cell permutation and max-T p-values. A calibrated method has a null
+mean near 0.
+
 Comparing two result tables (scripts/compare_cells.py)
 
 ```bash
@@ -231,12 +269,14 @@ graph_aware/
   lmm.py       cell-averaged LMM benchmark, Wald tables (per-covariate and global BH)
   ols.py       pooled cell-wise OLS, naive + clustered SE
   inference.py p-values, BH/BY/Holm
+  permutation.py permutation scheme for any number of waves, change-score / within referee
   simulate.py  synthetic panels drawn from the block-V model
 scripts/prepare_data.py     build the shared data cache (run once)
 scripts/fit_model.py        config-driven fit
 scripts/cross_validate.py   config-driven out-of-sample validation
 scripts/cell_average_lmm.py cell-averaged LMM benchmark
 scripts/within_between.py   within/between split of age
+scripts/permutation_null.py permutation null for age (LMM, change scores, graph-aware)
 scripts/compare_cells.py    compare two cells_*.csv tables
 tests/                 synthetic tests (no real data)
 ```
