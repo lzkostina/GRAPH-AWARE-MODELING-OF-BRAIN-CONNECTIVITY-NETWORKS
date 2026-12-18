@@ -17,7 +17,7 @@ Config block (all optional):
       within: site_id_l      # shuffle children only within this (time-invariant) column; null = all
       n_jobs: -1             # parallel permutations for the fast methods (-1 = all cores)
       mode: age              # age | between
-      graph_aware_B: 0       # > 0: also fit the graph-aware model (model.type) on
+      graph_aware_B: 0       # > 0: also fit the graph-aware model (model.type, model.random_effects) on
                              #   permutations 0..graph_aware_B, one at a time (slow, ~full memory)
 
 With `mode: between` the age split is used instead (split form, as in
@@ -195,7 +195,7 @@ def run(cfg, data, args=None):
         ga_todo = [b for b in range(min(ga_B, B) + 1) if b not in have["graph_aware"]]
         if ga_todo:
             age, extra, extra_cols, Zg, g_names = fm.build_inputs(P, mcfg)
-            cls = {"blockv": fm.G.GraphAwareBlockVEM, "diag": fm.G.GraphAwareRandomInterceptEM}[mcfg.get("type", "blockv")]
+            cls = fm.G.model_class(mcfg)
             t0 = time.time()
             for i, b in enumerate(ga_todo, 1):
                 ab, exb = age, extra
@@ -215,7 +215,8 @@ def run(cfg, data, args=None):
                             interaction_specs=inter, max_iter=mcfg.get("max_iter", 50),
                             tol=float(mcfg.get("tol", 1e-6)))
                 model.fit()
-                z = model.diagnostics(focus=focus, adjust_method=adj, alpha=alpha)["focus_z"]
+                se_kw = {"se_type": icfg["se_type"]} if icfg.get("se_type") else {}
+                z = model.diagnostics(focus=focus, adjust_method=adj, alpha=alpha, **se_kw)["focus_z"]
                 _append(zfile, b, "graph_aware", np.asarray(z, float))
                 el = time.time() - t0
                 print(f"  graph_aware {'observed' if b == 0 else f'perm {b}'}: "

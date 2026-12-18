@@ -119,6 +119,25 @@ within_between:
 
 Each subject's age is split into their person-mean age and the deviation from it, and the graph-aware model is refit. With mundlak, the z of age_between tests, per cell, whether the within and between slopes differ. Use the LMM tables for age_between. The within slope is fine from either model. 
 
+### Subject x cell random intercepts (graph_aware/cell_intercepts.py)
+
+`model.random_effects: subject_cell` replaces the shared subject intercept
+b_m ~ N(0, d) by one intercept per subject and cell, u_mc ~ N(0, d_c), as in
+KKL; works with `type: blockv` and `type: diag` in fit_model.py,
+within_between.py, permutation_null.py and CV (`blockv_cell`, `diag_cell`).
+The E-step splits by cell; per-cell variances go to `cell_variances.csv`.
+At convergence alpha_c is the GLS fit to the V_c^-1-weighted cell average, so
+SEs are exact closed forms: `inference.se_type: clustered` (default) or `model`.
+Both use the weights the estimates use (the shared-intercept block-V model
+builds its SEs with 1/v_e weights instead).
+
+On synthetic data with subject x cell effects and no true effects (400 tests
+each), the shared-intercept models reject sex at ~0.09 at nominal 0.05; with
+subject x cell intercepts (block V) 0.065 for sex and 0.068 for age, like the
+cell-mean LMM (0.060, 0.068). With diagonal V, model-based SEs are badly
+anticonservative when residuals are correlated within cell; use block V or
+clustered SEs.
+
 ### Permutation null for age (graph_aware/permutation.py, scripts/permutation_null.py)
 
 ```bash

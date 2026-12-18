@@ -22,6 +22,8 @@ def simulate_panel(
     n_null_cells=None,
     n_sites=4,
     site_effect_sd=0.02,
+    d_cell=0.0,
+    sex_effect_sd=0.0,
     seed=0,
 ):
     """
@@ -36,6 +38,11 @@ def simulate_panel(
     1 - p_missing_wave, at each later wave, so the panel is unbalanced.
     Residuals are equicorrelated within each cell (correlation
     `within_cell_corr`), independent across cells.
+
+    d_cell        : variance of subject x cell random intercepts u_{m,c}, shared
+                    across a subject's waves and the cell's edges (scalar, or one
+                    value per cell); 0 = only the shared intercept b_m (variance d).
+    sex_effect_sd : SD of per-cell sex effects (sex coded 1/2, centered); 0 = none.
     """
     rng = np.random.default_rng(seed)
     if n_rois < 2 * n_systems:
@@ -69,6 +76,10 @@ def simulate_panel(
     sex = rng.integers(1, 3, n_subjects)
     age0 = rng.normal(119.0, 7.5, n_subjects)                   # months
     b = rng.normal(0, np.sqrt(d), n_subjects)
+    d_cell = np.broadcast_to(np.asarray(d_cell, dtype=float), (C,))
+    u = (rng.standard_normal((n_subjects, C)) * np.sqrt(d_cell)[None, :] if np.any(d_cell > 0)
+         else np.zeros((n_subjects, C)))          # no draw: same random stream as before
+    sex_eff = rng.normal(0, sex_effect_sd, C) if sex_effect_sd > 0 else np.zeros(C)
 
     rho = within_cell_corr
     chol = [np.linalg.cholesky(v * ((1 - rho) * np.eye(len(e)) + rho)) for e in cs.edges_per_cell]
@@ -83,7 +94,7 @@ def simulate_panel(
         age_c = age - 131.0                                       # approx. pooled mean
         Y = np.empty((n, E))
         for c, eidx in enumerate(cs.edges_per_cell):
-            mu = alpha[c, 0] + alpha[c, 1] * age_c
+            mu = alpha[c, 0] + alpha[c, 1] * age_c + sex_eff[c] * (sex[idx] - 1.5) + u[idx, c]
             Y[:, eidx] = (mu[:, None] + eta[eidx][None, :]
                           + rng.standard_normal((n, len(eidx))) @ chol[c].T)
         Y += (b[idx] + site_eff[site[idx]])[:, None]
@@ -96,6 +107,7 @@ def simulate_panel(
         })
         waves.append({"features": feats, "connectomes": Y})
 
-    truth = {"alpha": alpha, "eta": eta, "d": d, "site_effects": site_eff,
+    truth = {"alpha": alpha, "eta": eta, "d": d, "d_cell": np.array(d_cell), "sex_effects": sex_eff,
+             "site_effects": site_eff,
              "null_cells": np.sort(null_cells), "cells": cs, "age_center": 131.0}
     return waves, regions, truth

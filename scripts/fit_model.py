@@ -106,7 +106,7 @@ def run(cfg, data):
     mcfg = cfg.get("model", {})
     age, extra, extra_cols, Zg, g_names = build_inputs(P, mcfg)
     interactions = parse_interactions(mcfg, extra_cols)
-    cls = {"blockv": G.GraphAwareBlockVEM, "diag": G.GraphAwareRandomInterceptEM}[mcfg.get("type", "blockv")]
+    cls = G.model_class(mcfg)        # model.type (blockv | diag) x model.random_effects (subject | subject_cell)
     model = cls(Y=P.Y, age=age, subject_id=P.subject_id,
                 cell_id_of_edge=cs.cell_id_of_edge, edges_per_cell=cs.edges_per_cell,
                 extra_covariates=extra, covariate_names=extra_cols or None,
@@ -135,7 +135,8 @@ def run(cfg, data):
     family = names(icfg.get("family", "all")) if scope == "global" else []
     to_run = focus_list + [f for f in family if f not in focus_list]
 
-    diags = {f: model.diagnostics(focus=f, cell_labels=labels, adjust_method=method, alpha=alpha)
+    se_kw = {"se_type": icfg["se_type"]} if icfg.get("se_type") else {}
+    diags = {f: model.diagnostics(focus=f, cell_labels=labels, adjust_method=method, alpha=alpha, **se_kw)
              for f in to_run}
 
     p_glob = {}
@@ -179,7 +180,11 @@ def run(cfg, data):
     print(f"\nSignificant cells (of {cs.C}), {method} at {alpha}, scope = {scope}:")
     print(mt.to_string(index=False))
 
-    summary = {"model": cls.__name__, "panel": P.report, "d": model.d,
+    d_out = np.asarray(model.d).tolist()
+    if np.ndim(model.d):                                   # subject x cell intercepts: d_c per cell
+        pd.DataFrame({"cell": np.arange(cs.C), "system_a": [a for a, _ in labels],
+                      "system_b": [b for _, b in labels], "d_c": model.d}).to_csv(out / "cell_variances.csv", index=False)
+    summary = {"model": cls.__name__, "panel": P.report, "d": d_out,
                "covariates": model.covariate_names_full,
                "global_covariates": dict(zip(g_names, (model.gamma.tolist() if model.gamma is not None else []))),
                "log_likelihood": model.log_likelihood_history[-1][1],
