@@ -25,6 +25,7 @@ def simulate_panel(
     d_cell=0.0,
     sex_effect_sd=0.0,
     v_spread=0.0,
+    edge_age_sd=0.0,
     seed=0,
 ):
     """
@@ -47,6 +48,9 @@ def simulate_panel(
     v_spread      : edge variances v * exp(v_spread * z - v_spread^2 / 2), z ~ N(0, 1),
                     so edges are unequally noisy and V^-1-weighting can gain over
                     equal weights; 0 = all edges have variance v.
+    edge_age_sd   : SD of edge-level deviations of the age effect around the cell's
+                    effect (scalar or one value per cell), centered within each cell
+                    so the cell average stays alpha[c, 1]; 0 = one age effect per cell.
     """
     rng = np.random.default_rng(seed)
     if n_rois < 2 * n_systems:
@@ -88,6 +92,14 @@ def simulate_panel(
     rho = within_cell_corr
     sd_e = (np.sqrt(v * np.exp(v_spread * rng.standard_normal(E) - v_spread ** 2 / 2)) if v_spread > 0
             else np.full(E, np.sqrt(v)))           # no draw when 0: same random stream as before
+    edge_age_sd = np.broadcast_to(np.asarray(edge_age_sd, dtype=float), (C,))
+    age_dev = np.zeros(E)
+    if np.any(edge_age_sd > 0):                   # no draw when 0: same random stream as before
+        xi = rng.standard_normal(E)
+        for c, eidx in enumerate(cs.edges_per_cell):
+            if len(eidx) > 1:
+                age_dev[eidx] = edge_age_sd[c] * (xi[eidx] - xi[eidx].mean()) / xi[eidx].std()
+
     chol = [np.linalg.cholesky(sd_e[e][:, None] * ((1 - rho) * np.eye(len(e)) + rho) * sd_e[e][None, :])
             for e in cs.edges_per_cell]
 
@@ -102,7 +114,7 @@ def simulate_panel(
         Y = np.empty((n, E))
         for c, eidx in enumerate(cs.edges_per_cell):
             mu = alpha[c, 0] + alpha[c, 1] * age_c + sex_eff[c] * (sex[idx] - 1.5) + u[idx, c]
-            Y[:, eidx] = (mu[:, None] + eta[eidx][None, :]
+            Y[:, eidx] = (mu[:, None] + eta[eidx][None, :] + age_c[:, None] * age_dev[eidx][None, :]
                           + rng.standard_normal((n, len(eidx))) @ chol[c].T)
         Y += (b[idx] + site_eff[site[idx]])[:, None]
         feats = pd.DataFrame({
@@ -115,6 +127,6 @@ def simulate_panel(
         waves.append({"features": feats, "connectomes": Y})
 
     truth = {"alpha": alpha, "eta": eta, "d": d, "d_cell": np.array(d_cell), "sex_effects": sex_eff,
-             "site_effects": site_eff,
+             "site_effects": site_eff, "edge_age_effects": alpha[cs.cell_id_of_edge, 1] + age_dev,
              "null_cells": np.sort(null_cells), "cells": cs, "age_center": 131.0}
     return waves, regions, truth
