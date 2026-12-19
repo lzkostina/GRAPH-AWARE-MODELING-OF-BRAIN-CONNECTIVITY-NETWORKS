@@ -24,6 +24,7 @@ def simulate_panel(
     site_effect_sd=0.02,
     d_cell=0.0,
     sex_effect_sd=0.0,
+    v_spread=0.0,
     seed=0,
 ):
     """
@@ -43,6 +44,9 @@ def simulate_panel(
                     across a subject's waves and the cell's edges (scalar, or one
                     value per cell); 0 = only the shared intercept b_m (variance d).
     sex_effect_sd : SD of per-cell sex effects (sex coded 1/2, centered); 0 = none.
+    v_spread      : edge variances v * exp(v_spread * z - v_spread^2 / 2), z ~ N(0, 1),
+                    so edges are unequally noisy and V^-1-weighting can gain over
+                    equal weights; 0 = all edges have variance v.
     """
     rng = np.random.default_rng(seed)
     if n_rois < 2 * n_systems:
@@ -82,7 +86,10 @@ def simulate_panel(
     sex_eff = rng.normal(0, sex_effect_sd, C) if sex_effect_sd > 0 else np.zeros(C)
 
     rho = within_cell_corr
-    chol = [np.linalg.cholesky(v * ((1 - rho) * np.eye(len(e)) + rho)) for e in cs.edges_per_cell]
+    sd_e = (np.sqrt(v * np.exp(v_spread * rng.standard_normal(E) - v_spread ** 2 / 2)) if v_spread > 0
+            else np.full(E, np.sqrt(v)))           # no draw when 0: same random stream as before
+    chol = [np.linalg.cholesky(sd_e[e][:, None] * ((1 - rho) * np.eye(len(e)) + rho) * sd_e[e][None, :])
+            for e in cs.edges_per_cell]
 
     waves = []
     ids = np.array([f"SUBJ{i:05d}" for i in range(n_subjects)])

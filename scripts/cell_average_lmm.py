@@ -39,9 +39,14 @@ def main(config_path=None):
 
 
 def run(cfg, data):
-    """Fit the cell-averaged LMM on a loaded dataset. Needs only the cell means
-    (data.Ybar), so with a cache the edge-level connectomes are never read."""
-    out = Path(cfg["output_dir"]) / "cell_average_lmm"
+    """Fit the cell-averaged LMM on a loaded dataset. With `lmm.cell_average:
+    equal` (default) it needs only the cell means (data.Ybar), so with a cache
+    the edge-level connectomes are never read; `diag` / `block` use
+    cross-fitted precision-weighted averages (graph_aware.weights), computed
+    once and cached."""
+    ca = D.cell_average_settings(cfg)
+    out = Path(cfg["output_dir"]) / ("cell_average_lmm" if ca["scheme"] == "equal"
+                                     else f"cell_average_lmm_{ca['scheme']}")
     out.mkdir(parents=True, exist_ok=True)
     P, cs, labels = data.panel, data.cells, data.labels
 
@@ -54,7 +59,15 @@ def run(cfg, data):
           f"{X.shape[1]} covariates + {exog.shape[1] - X.shape[1]} site columns")
 
     strict = (cfg.get("lmm", {}) or {}).get("strict", True)
-    est, se, info = fit_all_cells(data.Ybar, exog, P.subject_id, strict=strict)
+    Ybar = data.cell_averages(**ca)
+    if ca["scheme"] != "equal":
+        winfo = data.cell_average_info(**ca)
+        winfo.assign(system_a=[a for a, _ in labels], system_b=[b for _, b in labels]).to_csv(
+            out / "cell_weights.csv", index=False)
+        print(f"  {ca['scheme']} weights: effective edges per cell median "
+              f"{winfo['eff_edges'].median():.0f} (cells median {winfo['n_edges'].median():.0f} edges)"
+              + (f"; shrinkage lambda median {winfo['lambda'].median():.2f}" if ca['scheme'] == 'block' else ""))
+    est, se, info = fit_all_cells(Ybar, exog, P.subject_id, strict=strict)
     info.insert(1, "n_edges", [len(e) for e in cs.edges_per_cell])
     info.to_csv(out / "lmm_fit_info.csv", index=False)
     nb, nw = int((info["status"] == "boundary").sum()), int((info["status"] == "warning").sum())

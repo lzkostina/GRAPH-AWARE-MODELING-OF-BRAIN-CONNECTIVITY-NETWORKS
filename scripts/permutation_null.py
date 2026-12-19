@@ -17,6 +17,8 @@ Config block (all optional):
       within: site_id_l      # shuffle children only within this (time-invariant) column; null = all
       n_jobs: -1             # parallel permutations for the fast methods (-1 = all cores)
       mode: age              # age | between
+    (lmm.cell_average: equal | diag | block chooses the cell summary for the
+    fast methods; weighted versions go to permutation_null[_between]_<scheme>/)
       graph_aware_B: 0       # > 0: also fit the graph-aware model (model.type, model.random_effects) on
                              #   permutations 0..graph_aware_B, one at a time (slow, ~full memory)
 
@@ -137,8 +139,11 @@ def run(cfg, data, args=None):
     if mode == "between" and "change" in methods:
         methods = [m for m in methods if m != "change"]
         print("  mode between: the change-score referee does not apply (between effects difference out)")
-    out = Path(cfg["output_dir"]) / pcfg.get("subdir", "permutation_null" if mode == "age"
-                                             else "permutation_null_between")
+    ca = D.cell_average_settings(cfg)
+    default_sub = "permutation_null" if mode == "age" else "permutation_null_between"
+    if ca["scheme"] != "equal":
+        default_sub += f"_{ca['scheme']}"
+    out = Path(cfg["output_dir"]) / pcfg.get("subdir", default_sub)
     out.mkdir(parents=True, exist_ok=True)
     zfile = out / "perm_z.csv"
     if getattr(args, "fresh", False) and zfile.exists():
@@ -174,7 +179,7 @@ def run(cfg, data, args=None):
     # ── fast methods, permutations in parallel ──
     if todo and methods:
         from joblib import Parallel, delayed
-        Ybar = data.Ybar
+        Ybar = data.cell_averages(**ca)
         jobs = (delayed(PM.one_permutation)(b, seed, inp["age"], inp["extra"], inp["extra_cols"], inter,
                                             inp["Zg"], Ybar, P.subject_id, P.wave, strata,
                                             [m for m in methods if b not in have[m]], strict, mode)

@@ -134,6 +134,7 @@ class _CellInterceptMixin:
         off = self._offset()
         V_diag_new = np.empty(self.E)
         blocks = []
+        lams = np.zeros(self.C)
         for c, eidx in enumerate(self.edges_per_cell):
             n = len(eidx)
             u = self.b_mean[self.subject_id, c]
@@ -141,9 +142,7 @@ class _CellInterceptMixin:
             r = self.Y[:, eidx] - (off + u)[:, None] - (self.X @ self.alpha[c])[:, None] - self.eta[eidx][None, :]
             if self._is_block():
                 Vb = (r.T @ r) / self.N_obs + s2.mean()
-                if self.shrink_if_needed and n > self.N_obs:
-                    rho = min(0.9, n / self.N_obs - 1.0)
-                    Vb = (1.0 - rho) * Vb + rho * float(np.mean(np.diag(Vb))) * np.eye(n)
+                Vb, lams[c] = self._shrink_block(Vb, r, c)
                 Vb += 1e-8 * np.eye(n)
                 blocks.append(Vb)
                 V_diag_new[eidx] = np.diag(Vb)
@@ -152,6 +151,7 @@ class _CellInterceptMixin:
         self.V_diag = np.maximum(V_diag_new, 1e-8)
         if self._is_block():
             self.V_blocks = blocks
+            self.v_shrink_lambda = lams
             self._precompute_block_quantities()
 
     # ── log-likelihood ───────────────────────────────────────────────
@@ -261,6 +261,13 @@ MODEL_CLASSES = {
     ("diag", "subject_cell"): GraphAwareCellInterceptEM,
     ("blockv", "subject_cell"): GraphAwareBlockVCellInterceptEM,
 }
+
+
+def model_kwargs(mcfg):
+    """Constructor options from a config `model:` block (v_shrink for block V)."""
+    if mcfg.get("type", "blockv") == "blockv" and mcfg.get("v_shrink") not in (None, "none"):
+        return {"v_shrink": mcfg["v_shrink"]}
+    return {}
 
 
 def model_class(mcfg):

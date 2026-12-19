@@ -190,6 +190,49 @@ class Dataset:
             self._Ybar = cell_means_chunked(self.panel.Y, self.cells.edges_per_cell, verbose=False)
         return self._Ybar
 
+    def cell_averages(self, scheme="equal", n_folds=2, seed=0, verbose=True):
+        """
+        (N_obs, C) cell summaries for the cell-level LMM: "equal" = cell means
+        (Ybar), "diag" / "block" = cross-fitted precision-weighted averages
+        (graph_aware.weights). Weighted versions are computed once and saved
+        in the cache folder (Ybar_<scheme>_k<folds>_s<seed>.npy + cell_weights
+        CSV) when there is one, else kept in memory.
+        """
+        if scheme == "equal":
+            return self.Ybar
+        from .weights import crossfit_cell_averages
+        key = f"Ybar_{scheme}_k{n_folds}_s{seed}"
+        memo = self.__dict__.setdefault("_averages", {})
+        if key in memo:
+            return memo[key][0]
+        fp = self.manifest.get("fingerprint")
+        if self.path is not None:
+            f, side = self.path / f"{key}.npy", self.path / f"{key}.json"
+            if f.exists() and side.exists() and json.load(open(side)).get("fingerprint") == fp:
+                Yb = np.load(f)
+                info = pd.read_csv(self.path / f"{key}_cell_weights.csv")
+                memo[key] = (Yb, info)
+                if verbose:
+                    print(f"Cell averages: {scheme} weights, cross-fitted ({n_folds} folds), from {f.name}")
+                return Yb
+        if verbose:
+            print(f"Cell averages: computing {scheme} weights, cross-fitted over {n_folds} folds of children")
+        Yb, info, _ = crossfit_cell_averages(self.panel.Y, self.panel.subject_id, self.cells.edges_per_cell,
+                                             scheme=scheme, n_folds=n_folds, seed=seed, verbose=verbose)
+        memo[key] = (Yb, info)
+        if self.path is not None:
+            np.save(self.path / f"{key}.npy", Yb)
+            info.to_csv(self.path / f"{key}_cell_weights.csv", index=False)
+            json.dump({"scheme": scheme, "n_folds": n_folds, "seed": seed, "fingerprint": fp},
+                      open(self.path / f"{key}.json", "w"))
+        return Yb
+
+    def cell_average_info(self, scheme="equal", n_folds=2, seed=0):
+        """Per-cell weight summary (lambda, effective number of edges, ...) after cell_averages()."""
+        if scheme == "equal":
+            return None
+        return self.__dict__.get("_averages", {}).get(f"Ybar_{scheme}_k{n_folds}_s{seed}", (None, None))[1]
+
     @property
     def source(self) -> Dict:
         m = self.manifest
@@ -236,6 +279,14 @@ def _cells(cfg, E):
     ncol, mcol = cfg.get("network_col", "NetworkNumber"), cfg.get("name_col", "Community")
     cs = build_cells_from_gordon(regions, E, network_col=ncol)
     return cs, cell_labels_from_gordon(regions, cs, ncol, mcol)
+
+
+def cell_average_settings(cfg) -> Dict:
+    """`lmm: {cell_average: equal | diag | block, crossfit: {folds: 2, seed: 0}}`."""
+    l = cfg.get("lmm", {}) or {}
+    scheme = l.get("cell_average", "equal")
+    cf = l.get("crossfit", {}) or {}
+    return {"scheme": scheme, "n_folds": int(cf.get("folds", 2)), "seed": int(cf.get("seed", 0))}
 
 
 def load_data(cfg, verbose=True) -> Dataset:

@@ -119,6 +119,36 @@ within_between:
 
 Each subject's age is split into their person-mean age and the deviation from it, and the graph-aware model is refit. With mundlak, the z of age_between tests, per cell, whether the within and between slopes differ. Use the LMM tables for age_between. The within slope is fine from either model. 
 
+### Two-stage graph-aware model (graph_aware/weights.py)
+
+`lmm.cell_average: block` (or `diag`; default `equal`) replaces each cell
+mean by a precision-weighted average of the cell's edges, w_c'y with
+w_c proportional to V_c^-1 1, before the cell-level LMM. V_c is the
+covariance of the visit-level noise (from each child's deviations from their
+own mean), shrunk toward its diagonal with an intensity chosen by
+cross-validation for the weights. The weights applied to a child are
+estimated only from the other half of the children (`lmm.crossfit: {folds: 2,
+seed: 0}`), so the LMM standard errors stay honest; the one-stage block-V EM
+uses an in-sample V_c^-1 and is anticonservative in large cells. Weights do
+not depend on any covariate: they are computed once (minutes at ABCD size),
+saved in the cache, and used by cell_average_lmm.py, within_between.py and
+permutation_null.py (outputs in `cell_average_lmm_<scheme>/`,
+`permutation_null[_between]_<scheme>/`; per-cell lambda and effective
+number of edges in `cell_weights.csv`).
+
+In simulations with cells as large relative to N as ABCD's largest, all three
+summaries are close to calibrated (5-8% at nominal 5%) and block weights give
+about 2.4x the z of the plain cell mean (6.1 vs 2.5; diag 3.3).
+
+`scripts/compare_runs.py A B --names a b` compares two result folders for
+every covariate both have tables for (overlap of significant cells, sign
+agreement, corr(z), |z| ratio) and SE ratios by cell size. Use
+`inference: {focus: all}` to write a table per covariate.
+
+The EM block-V classes also take `model.v_shrink` (`cv`, `lw` or a number in
+[0, 1]); their plug-in SEs remain optimistic in large cells unless shrinkage is
+heavy, so use the two-stage model for tests.
+
 ### Subject x cell random intercepts (graph_aware/cell_intercepts.py)
 
 `model.random_effects: subject_cell` replaces the shared subject intercept
