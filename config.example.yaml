@@ -23,7 +23,10 @@ min_waves: 2                       # drop subjects seen in fewer waves
 time_invariant: [site_id_l, sex]   # set to first observed wave within subject
 
 model:
+  # p-values from type blockv/diag with the default random_effects: subject are NOT
+  # calibrated; for tests use scripts/cell_average_lmm.py (README: Which model to use)
   type: blockv                     # blockv | diag
+  # random_effects: subject        # subject (shared intercept) | subject_cell (one per subject and cell)
   age_col: age                     # months; centered at pooled mean
   extra_covariates: [sex, meanFD]  # cell-specific effects (centered)
   interactions:                    # pairs of age / extra_covariates; built from the
@@ -50,5 +53,18 @@ cv:
   family_col: rel_family_id
   site_col: site_id_l
   random_state: 42
+
+# Permutation null for age (python scripts/permutation_null.py config.yaml)
+permutation:
+  B: 200
+  seed: 0
+  methods: [lmm, change]           # cell-mean LMM, model-free referee
+  within: site_id_l                # shuffle children within site; null = whole sample
+  n_jobs: -1                       # all cores
+  graph_aware_B: 0                 # e.g. 20: graph-aware fits on the first 20 permutations (slow)
+
+# Shared data cache (python scripts/prepare_data.py config.yaml). With this line
+# every script reads the cache instead of the raw waves; remove it to use the raw files.
+cache: cache
 
 output_dir: results

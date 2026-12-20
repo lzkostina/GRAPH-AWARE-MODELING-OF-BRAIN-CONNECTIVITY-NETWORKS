@@ -23,8 +23,10 @@ import numpy as np
 import pandas as pd
 
 from .models import GraphAwareBlockVEM, GraphAwareRandomInterceptEM, build_design_matrix
+from .cell_intercepts import GraphAwareBlockVCellInterceptEM, GraphAwareCellInterceptEM
 
-MODELS = {"ols": None, "diag": GraphAwareRandomInterceptEM, "blockv": GraphAwareBlockVEM}
+MODELS = {"ols": None, "diag": GraphAwareRandomInterceptEM, "blockv": GraphAwareBlockVEM,
+          "diag_cell": GraphAwareCellInterceptEM, "blockv_cell": GraphAwareBlockVCellInterceptEM}
 
 
 def _fmt(s):

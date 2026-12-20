@@ -14,6 +14,8 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
+_CHUNK = 256    # rows copied at a time
+
 
 @dataclass
 class Panel:
@@ -27,7 +29,7 @@ class Panel:
 
     @property
     def N_obs(self):
-        return self.Y.shape[0]
+        return len(self.subject_id)
 
     @property
     def N_subjects(self):
@@ -65,6 +67,7 @@ def stack_waves(
     time_invariant: Sequence[str] = (),
     dtype=np.float64,
     verbose: bool = True,
+    alloc=None,
 ) -> Panel:
     """
     waves : list of {"features": DataFrame, "connectomes": ndarray}, in time order.
@@ -72,6 +75,8 @@ def stack_waves(
     time_invariant : columns forced constant within subject, set to the value
         at the subject's first observed wave (e.g. site, sex). Changes are counted
         in Panel.report["harmonized"].
+    alloc : optional callable (shape, dtype) -> array for the stacked Y, e.g.
+        a memory-mapped file (used by graph_aware.data.prepare_cache).
     """
     T = len(waves)
     wave_names = list(wave_names) if wave_names is not None else [f"wave{t}" for t in range(T)]
@@ -95,7 +100,7 @@ def stack_waves(
             E = Y.shape[1]
         elif Y.shape[1] != E:
             raise ValueError(f"[{wave_names[t]}] E={Y.shape[1]} differs from E={E}")
-        if not np.isfinite(Y).all():
+        if not all(np.isfinite(Y[r:r + _CHUNK]).all() for r in range(0, Y.shape[0], _CHUNK)):
             raise ValueError(f"[{wave_names[t]}] non-finite connectome values; clean first")
         g = f.copy()
         g[subject_col] = s.values
@@ -123,11 +128,14 @@ def stack_waves(
     subject_id = np.searchsorted(subjects, long[subject_col].values)
     wave = long["_wave"].to_numpy()
 
-    Y = np.empty((len(long), E), dtype=dtype)
+    Y = (alloc or (lambda shape, dt: np.empty(shape, dtype=dt)))((len(long), E), dtype)
     pos = 0
     for t, w in enumerate(waves):
         rows = long.loc[long["_wave"] == t, "_row"].to_numpy()
-        Y[pos:pos + len(rows)] = np.asarray(w["connectomes"])[rows]
+        src = w["connectomes"]
+        for r in range(0, len(rows), _CHUNK):          # row chunks: memory stays small for mmap'd input
+            r1 = min(r + _CHUNK, len(rows))
+            Y[pos + r:pos + r1] = np.asarray(src[rows[r:r1]])
         pos += len(rows)
 
     cov = long.drop(columns=["_row"]).rename(columns={"_wave": "wave"}).reset_index(drop=True)

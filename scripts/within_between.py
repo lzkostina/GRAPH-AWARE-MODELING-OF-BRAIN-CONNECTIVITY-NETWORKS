@@ -25,65 +25,42 @@ config, and its tables are the ones to use for age_between.
 
 The person mean is taken over the observations that enter the fit (after
 min_waves). Subjects who left the study early have younger person means, so
-the between part partly reflects attrition, not only age.
+the between part partly reflects attrition, not only age. With a cache
+(`cache:` in the config) the split is read from panel.csv; otherwise it is
+computed the same way in memory.
 
     python scripts/within_between.py config.yaml
 
-Writes augmented feature files, the derived config and the usual fit_model.py
-outputs to <output_dir>/within_between_<form>/.
+Writes the derived settings (config_within_between.yaml, a record of what was
+fit) and the usual fit_model.py outputs to <output_dir>/within_between_<form>/.
+The data are loaded once and shared by the graph-aware fit and the LMM.
 """
 import argparse
 import importlib.util
+import json
 from pathlib import Path
 
-import pandas as pd
 import yaml
 
+from graph_aware import data as D
+
 _here = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("fit_model", _here / "fit_model.py")
-fm = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(fm)
 
 
-def main(config_path=None):
-    if config_path is None:
-        ap = argparse.ArgumentParser()
-        ap.add_argument("config", nargs="?", default="config.yaml")
-        config_path = ap.parse_known_args()[0].config
-    print(f"Using config: {Path(config_path).resolve()}")
-    raw = yaml.safe_load(open(config_path))
-    cfg = fm.resolve_paths(yaml.safe_load(open(config_path)), config_path)
-    wcfg = raw.get("within_between", {}) or {}
-    form = wcfg.get("form", "split")
-    if form not in ("split", "mundlak"):
-        raise ValueError("within_between.form must be 'split' or 'mundlak'")
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, _here / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
 
-    mcfg = dict(cfg.get("model", {}))
-    age_col = mcfg.get("age_col", "age")
-    subj = cfg.get("subject_col", "Subject")
-    out = Path(cfg["output_dir"]) / f"within_between_{form}"
-    (out / "features").mkdir(parents=True, exist_ok=True)
 
-    # person-mean age over the observations that will enter the fit
-    feats = [pd.read_csv(w["features"]) for w in cfg["waves"]]
-    long = pd.concat([f[[subj, age_col]].assign(_w=t) for t, f in enumerate(feats)])
-    long[subj] = long[subj].astype(str)
-    n_w = long.groupby(subj)["_w"].nunique()
-    keep = n_w.index[n_w >= cfg.get("min_waves", 2)]
-    pmean = long[long[subj].isin(keep)].groupby(subj)[age_col].mean()
+fm = _load("fit_model")
 
-    new_waves = []
-    for w, f in zip(cfg["waves"], feats):
-        f = f.copy()
-        m = f[subj].astype(str).map(pmean)
-        f["age_between"] = m
-        if form == "split":
-            f["age_within"] = f[age_col] - m
-        # subjects dropped by min_waves get NaN here; stack_waves drops them before fitting
-        f = f.fillna({"age_between": 0.0, **({"age_within": 0.0} if form == "split" else {})})
-        path = out / "features" / f"features_{w['name']}.csv"
-        f.to_csv(path, index=False)
-        new_waves.append({"name": w["name"], "features": str(path), "connectomes": str(w["connectomes"])})
 
+def derive(cfg, form):
+    """Model and inference settings for the split / mundlak refit (used by
+    scripts/permutation_null.py too). Needs age_within / age_between in the panel."""
+    wcfg = cfg.get("within_between", {}) or {}
+    mcfg = dict(cfg.get("model", {}) or {})
     extra = list(mcfg.get("extra_covariates", []) or [])
     inter = fm.parse_interactions(mcfg, extra)
     if form == "split":
@@ -92,32 +69,55 @@ def main(config_path=None):
     if wcfg.get("interact_between", True):
         inter = inter + [("age_between", b if a == "age" else a) for a, b in inter if "age" in (a, b)]
     mcfg["interactions"] = [list(x) for x in inter]
-
-    icfg = dict(cfg.get("inference", {}))
+    icfg = dict(cfg.get("inference", {}) or {})
     focus = icfg.get("focus", ["age"])
     if focus != "all" and "age_between" not in focus:
         icfg["focus"] = list(focus) + ["age_between"]
+    return mcfg, icfg
 
-    new = {k: v for k, v in raw.items() if k not in ("waves", "model", "inference", "output_dir")}
-    new.update({"parcellation": str(cfg["parcellation"]), "waves": new_waves, "model": mcfg,
-                "inference": icfg, "output_dir": str(out)})
-    new.pop("within_between", None); new.pop("cv", None)
-    if "lmm" in raw:
-        new["lmm"] = raw["lmm"]
-    new_cfg = out / "config_within_between.yaml"
-    yaml.safe_dump(new, open(new_cfg, "w"), sort_keys=False)
+
+def main(config_path=None):
+    cfg = fm.load_config(config_path)
+    return run(cfg, D.load_data(cfg))
+
+
+def run(cfg, data):
+    wcfg = cfg.get("within_between", {}) or {}
+    form = wcfg.get("form", "split")
+    if form not in ("split", "mundlak"):
+        raise ValueError("within_between.form must be 'split' or 'mundlak'")
+
+    age_col = (cfg.get("model", {}) or {}).get("age_col", "age")
+    subj = cfg.get("subject_col", "Subject")
+    out = Path(cfg["output_dir"]) / f"within_between_{form}"
+    out.mkdir(parents=True, exist_ok=True)
+
+    # person-mean age over the observations in the panel (after min_waves)
+    P = data.panel
+    cached_col = (data.manifest.get("age_split") or {}).get("age_col")
+    if cached_col is not None and cached_col != age_col:      # cache split was for another column
+        P.covariates = P.covariates.drop(columns=list(D.SPLIT_COLS))
+    D.add_age_split(P, subj, age_col)
+
+    mcfg, icfg = derive(cfg, form)
+
+    new = {k: v for k, v in cfg.items() if k not in ("within_between", "cv")}
+    new.update({"model": mcfg, "inference": icfg, "output_dir": out})
+    record = {k: v for k, v in new.items() if not k.startswith("_")}
+    yaml.safe_dump(json.loads(json.dumps(record, default=str)),
+                   open(out / "config_within_between.yaml", "w"), sort_keys=False)
 
     print(f"\nForm = {form}: 'age' = within-subject slope; 'age_between' = "
           + ("between-subject slope" if form == "split" else "between minus within (contextual effect)"))
-    sd_b, sd_w = pmean.std(), (long[age_col] - long[subj].map(pmean)).std()
+    cov = P.covariates
+    sd_b = cov.groupby(subj)["age_between"].first().std()
+    sd_w = cov["age_within"].std()
     print(f"SD of person-mean age = {sd_b:.2f}, SD of within-person deviation = {sd_w:.2f} "
           f"(units of '{age_col}')\n")
-    fm.main(str(new_cfg))
+    fm.run(new, data)
     if wcfg.get("lmm", True):
-        spec = importlib.util.spec_from_file_location("cell_average_lmm", _here / "cell_average_lmm.py")
-        lm = importlib.util.module_from_spec(spec); spec.loader.exec_module(lm)
         print("\n--- cell-averaged LMM on the same split (use these for age_between) ---")
-        lm.main(str(new_cfg))
+        _load("cell_average_lmm").run(new, data)
 
 
 if __name__ == "__main__":

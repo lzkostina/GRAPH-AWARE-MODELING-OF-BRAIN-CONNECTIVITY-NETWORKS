@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-import graph_aware as G
+from graph_aware import data as D
 from graph_aware.cv import cross_validate
 
 # reuse config handling from fit_model.py (same folder)
@@ -22,26 +22,15 @@ fm = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(fm)
 
 
 def main(config_path=None):
-    if config_path is None:
-        ap = argparse.ArgumentParser()
-        ap.add_argument("config", nargs="?", default="config.yaml")
-        config_path = ap.parse_known_args()[0].config
-    if not Path(config_path).exists():
-        raise SystemExit(f"Config not found: {Path(config_path).resolve()}")
-    print(f"Using config: {Path(config_path).resolve()}")
-    cfg = fm.resolve_paths(yaml.safe_load(open(config_path)), config_path)
+    cfg = fm.load_config(config_path)
+    return run(cfg, D.load_data(cfg))
+
+
+def run(cfg, data):
     ccfg = cfg.get("cv", {}) or {}
     out = Path(cfg["output_dir"]) / ccfg.get("subdir", "cv")
     out.mkdir(parents=True, exist_ok=True)
-
-    waves, names = fm.load_waves(cfg)
-    P = G.stack_waves(waves, subject_col=cfg.get("subject_col", "Subject"), wave_names=names,
-                      min_waves=cfg.get("min_waves", 2),
-                      time_invariant=cfg.get("time_invariant", []))
-    regions = pd.read_csv(cfg["parcellation"], keep_default_na=False)
-    ncol, mcol = cfg.get("network_col", "NetworkNumber"), cfg.get("name_col", "Community")
-    cs = G.build_cells_from_gordon(regions, P.Y.shape[1], network_col=ncol)
-    labels = G.cell_labels_from_gordon(regions, cs, ncol, mcol)
+    P, cs, labels = data.panel, data.cells, data.labels
 
     mcfg = cfg.get("model", {})
     interactions = fm.parse_interactions(mcfg, mcfg.get("extra_covariates", []) or [])
@@ -63,9 +52,11 @@ def main(config_path=None):
     res["summary"].to_csv(out / "cv_summary.csv", index=False)
     res["folds"].to_csv(out / "cv_folds.csv", index=False)
     cells.to_csv(out / "cv_cells.csv", index=False)
-    json.dump({"cv": ccfg, "panel": P.report, "interactions": interactions},
+    json.dump({"cv": ccfg, "panel": P.report, "interactions": interactions, "data": data.source},
               open(out / "cv_settings.json", "w"), indent=2, default=str)
+    D.record_run(out, cfg, data)
     print(f"Results written to {out}/")
+    return res
 
 
 if __name__ == "__main__":

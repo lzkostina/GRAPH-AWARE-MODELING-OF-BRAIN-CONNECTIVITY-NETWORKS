@@ -23,8 +23,9 @@ import pandas as pd
 import yaml
 
 import graph_aware as G
+from graph_aware import data as D
 from graph_aware.cv import fold_inputs
-from graph_aware.lmm import (build_exog, cell_means, fit_all_cells, summarize_tables,
+from graph_aware.lmm import (build_exog, fit_all_cells, summarize_tables,
                             wald_table, wald_table_global)
 from graph_aware.models import build_design_matrix
 
@@ -33,24 +34,21 @@ fm = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(fm)
 
 
 def main(config_path=None):
-    if config_path is None:
-        ap = argparse.ArgumentParser()
-        ap.add_argument("config", nargs="?", default="config.yaml")
-        config_path = ap.parse_known_args()[0].config
-    if not Path(config_path).exists():
-        raise SystemExit(f"Config not found: {Path(config_path).resolve()}")
-    print(f"Using config: {Path(config_path).resolve()}")
-    cfg = fm.resolve_paths(yaml.safe_load(open(config_path)), config_path)
-    out = Path(cfg["output_dir"]) / "cell_average_lmm"
-    out.mkdir(parents=True, exist_ok=True)
+    cfg = fm.load_config(config_path)
+    return run(cfg, D.load_data(cfg))
 
-    waves, names = fm.load_waves(cfg)
-    P = G.stack_waves(waves, subject_col=cfg.get("subject_col", "Subject"), wave_names=names,
-                      min_waves=cfg.get("min_waves", 2), time_invariant=cfg.get("time_invariant", []))
-    regions = pd.read_csv(cfg["parcellation"], keep_default_na=False)
-    ncol, mcol = cfg.get("network_col", "NetworkNumber"), cfg.get("name_col", "Community")
-    cs = G.build_cells_from_gordon(regions, P.Y.shape[1], network_col=ncol)
-    labels = G.cell_labels_from_gordon(regions, cs, ncol, mcol)
+
+def run(cfg, data):
+    """Fit the cell-averaged LMM on a loaded dataset. With `lmm.cell_average:
+    equal` (default) it needs only the cell means (data.Ybar), so with a cache
+    the edge-level connectomes are never read; `diag` / `block` use
+    cross-fitted precision-weighted averages (graph_aware.weights), computed
+    once and cached."""
+    ca = D.cell_average_settings(cfg)
+    out = Path(cfg["output_dir"]) / ("cell_average_lmm" if ca["scheme"] == "equal"
+                                     else f"cell_average_lmm_{ca['scheme']}")
+    out.mkdir(parents=True, exist_ok=True)
+    P, cs, labels = data.panel, data.cells, data.labels
 
     mcfg = cfg.get("model", {})
     inter = fm.parse_interactions(mcfg, mcfg.get("extra_covariates", []) or [])
@@ -61,7 +59,15 @@ def main(config_path=None):
           f"{X.shape[1]} covariates + {exog.shape[1] - X.shape[1]} site columns")
 
     strict = (cfg.get("lmm", {}) or {}).get("strict", True)
-    est, se, info = fit_all_cells(cell_means(P.Y, cs.edges_per_cell), exog, P.subject_id, strict=strict)
+    Ybar = data.cell_averages(**ca)
+    if ca["scheme"] != "equal":
+        winfo = data.cell_average_info(**ca)
+        winfo.assign(system_a=[a for a, _ in labels], system_b=[b for _, b in labels]).to_csv(
+            out / "cell_weights.csv", index=False)
+        print(f"  {ca['scheme']} weights: effective edges per cell median "
+              f"{winfo['eff_edges'].median():.0f} (cells median {winfo['n_edges'].median():.0f} edges)"
+              + (f"; shrinkage lambda median {winfo['lambda'].median():.2f}" if ca['scheme'] == 'block' else ""))
+    est, se, info = fit_all_cells(Ybar, exog, P.subject_id, strict=strict)
     info.insert(1, "n_edges", [len(e) for e in cs.edges_per_cell])
     info.to_csv(out / "lmm_fit_info.csv", index=False)
     nb, nw = int((info["status"] == "boundary").sum()), int((info["status"] == "warning").sum())
@@ -99,7 +105,9 @@ def main(config_path=None):
     summ.to_csv(out / "multiple_testing_summary.csv", index=False)
     print(f"\nSignificant cells (of {cs.C}), {method} at {alpha}, scope = {scope}:")
     print(summ.to_string(index=False))
+    D.record_run(out, cfg, data)
     print(f"Results written to {out}/")
+    return tables
 
 
 if __name__ == "__main__":

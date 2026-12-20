@@ -73,6 +73,87 @@ def _fmt_time(s):
     return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
 
 
+def shrink_to_diagonal(S, R, lam=None):
+    """
+    Shrink a covariance estimate toward its diagonal: (1 - lam) S + lam diag(S).
+    Variances are kept, correlations shrink by (1 - lam).
+
+    S   : (n, n) covariance estimate
+    R   : (N, n) the residuals S was computed from; used for the data-driven
+          intensity when lam is None (Schaefer & Strimmer 2005, target "D"):
+          lam = sum_{i!=j} Var(r_ij) / sum_{i!=j} r_ij^2 on standardized
+          residuals, clipped to [0, 1]. Cost: one elementwise pass over R.
+    lam : fixed intensity in [0, 1] instead.
+    Returns (shrunk S, lam).
+    """
+    n = S.shape[0]
+    if n < 2:
+        return S, 0.0
+    if lam is None:
+        N = R.shape[0]
+        mu = R.mean(axis=0)
+        RtR = R.T @ R
+        C = RtR - N * np.outer(mu, mu)                      # centered cross-products
+        sd = np.sqrt(np.maximum(np.diag(C) / (N - 1), 1e-300))
+        X = (R - mu) / sd
+        row2 = (X ** 2).sum(axis=1)
+        sum_w2_off = float((row2 ** 2).sum() - (X ** 4).sum())
+        wbar = C / np.outer(sd, sd) / N
+        sum_wbar2_off = float((wbar ** 2).sum() - (np.diag(wbar) ** 2).sum())
+        var_sum = N / (N - 1) ** 3 * (sum_w2_off - N * sum_wbar2_off)
+        r = wbar * N / (N - 1)
+        denom = float((r ** 2).sum() - (np.diag(r) ** 2).sum())
+        lam = float(np.clip(var_sum / denom, 0.0, 1.0)) if denom > 0 else 1.0
+    lam = float(lam)
+    out = (1.0 - lam) * S
+    out[np.diag_indices(n)] = np.diag(S)
+    return out, lam
+
+
+
+CV_LAMBDA_GRID = np.array([0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0])
+
+
+def cv_shrinkage_lambda(R, subject_id, grid=CV_LAMBDA_GRID, seed=0):
+    """
+    Shrinkage intensity for a cell's V_c chosen for the GLS weights, not for V_c.
+
+    R          : (N, n) observation-level residuals of one cell with each
+                 subject's mean removed (so subject x cell effects are gone)
+    subject_id : (N,) subject of each row
+    Subjects are split in two halves. For each half and each lam in `grid`,
+    V(lam) = (1 - lam) S + lam diag(S) is estimated on the other half, giving
+    weights w = V(lam)^-1 1, and the criterion is the variance of the weighted
+    average w'r / w'1 on the held-out half. Returns the lam with the smallest
+    criterion summed over both halves (1.0 = diagonal V). Halves have half the
+    data, so the choice errs toward more shrinkage.
+    """
+    R = np.asarray(R, dtype=np.float64)
+    n = R.shape[1]
+    if n < 2:
+        return 1.0
+    rng = np.random.default_rng(seed)
+    subj = np.unique(subject_id)
+    half = set(rng.permutation(subj)[: len(subj) // 2].tolist())
+    in_a = np.array([s in half for s in subject_id])
+    crit = np.zeros(len(grid))
+    for train, test in ((in_a, ~in_a), (~in_a, in_a)):
+        Ra, Rb = R[train], R[test]
+        S = Ra.T @ Ra / len(Ra)
+        dinv = 1.0 / np.sqrt(np.maximum(np.diag(S), 1e-300))
+        Cr = S * dinv[:, None] * dinv[None, :]
+        lam_e, Q = np.linalg.eigh(Cr)
+        lam_e = np.maximum(lam_e, 0.0)
+        g = Q.T @ dinv                                  # Q' D^-1/2 1
+        proj = (Rb * dinv[None, :]) @ Q                  # held-out residuals in the same basis
+        for k, lam in enumerate(grid):
+            h = g / ((1.0 - lam) * lam_e + lam)          # w = D^-1/2 Q h
+            denom = float(g @ h)                         # w'1
+            crit[k] += float(np.mean((proj @ h) ** 2)) / denom ** 2
+    return float(grid[int(np.argmin(crit))])
+
+
+
 class GraphAwareRandomInterceptEM:
     """Random intercept + diagonal residual covariance."""
 
@@ -571,13 +652,70 @@ class GraphAwareBlockVEM(GraphAwareRandomInterceptEM):
     diagonal mean in the M-step (see `_update_V`).
     """
 
-    def __init__(self, *args, shrink_if_needed=True, **kwargs):
+    def __init__(self, *args, shrink_if_needed=True, v_shrink=None, **kwargs):
+        """
+        v_shrink : None / "none" (default: only blocks larger than N_obs are
+                   shrunk, as before); "cv" (recommended: one intensity per
+                   cell, chosen once at initialization by cross-validation
+                   over subjects for the GLS weights, see cv_shrinkage_lambda);
+                   "lw" (data-driven intensity for estimating V_c itself; too
+                   little for the weights when cells are large); or a fixed
+                   intensity in [0, 1] for every cell.
+        """
         # Accept and ignore legacy arguments from the notebook API
         for legacy in ("edge_to_roi", "roi_to_network", "cells"):
             kwargs.pop(legacy, None)
         super().__init__(*args, **kwargs)
         self.shrink_if_needed = shrink_if_needed
+        if v_shrink in (None, "none", False):
+            v_shrink = None
+        elif v_shrink not in ("lw", "ledoit_wolf", "cv"):
+            v_shrink = float(v_shrink)
+            if not 0.0 <= v_shrink <= 1.0:
+                raise ValueError("v_shrink must be 'none', 'cv', 'lw' or a number in [0, 1]")
+        self.v_shrink = "lw" if v_shrink == "ledoit_wolf" else v_shrink
+        self.v_shrink_lambda = None
+        self._cv_lambda = None
         self.V_blocks = None
+
+    def _choose_cv_lambdas(self, offset=None):
+        """Per-cell intensities for v_shrink='cv', from residuals at the
+        initial estimates with each subject's mean removed."""
+        T = np.bincount(self.subject_id, minlength=self.N_subjects)
+        keep = T[self.subject_id] >= 2
+        sid = self.subject_id[keep]
+        cnt = np.bincount(sid, minlength=self.N_subjects).astype(float)
+        off = np.zeros(self.N_obs) if offset is None else offset
+        lams = np.ones(self.C)
+        t0 = time.time()
+        for c, eidx in enumerate(self.edges_per_cell):
+            if len(eidx) < 2:
+                continue
+            r = self.Y[keep][:, eidx] - off[keep][:, None] - (self.X[keep] @ self.alpha[c])[:, None] \
+                - self.eta[eidx][None, :]
+            m = np.zeros((self.N_subjects, len(eidx)))
+            np.add.at(m, sid, r)
+            r = r - (m / np.maximum(cnt, 1)[:, None])[sid]
+            lams[c] = cv_shrinkage_lambda(r, sid)
+        self._cv_lambda = lams
+        if self.verbose:
+            print(f"  V shrinkage  : cross-validated per cell, median {np.median(lams):.2f} "
+                  f"[{lams.min():.2f}, {lams.max():.2f}]  ({time.time() - t0:.0f}s)")
+
+    def _shrink_block(self, Vb, r, c=None):
+        """Apply v_shrink to one cell block; returns (block, intensity used)."""
+        n = Vb.shape[0]
+        if self.v_shrink == "cv":
+            if self._cv_lambda is None:
+                raise RuntimeError("cv shrinkage intensities not chosen yet")
+            return shrink_to_diagonal(Vb, r, self._cv_lambda[c])
+        if self.v_shrink is None:
+            if self.shrink_if_needed and n > self.N_obs:
+                rho = min(0.9, n / self.N_obs - 1.0)
+                Vb = (1.0 - rho) * Vb + rho * float(np.mean(np.diag(Vb))) * np.eye(n)
+                return Vb, rho
+            return Vb, 0.0
+        return shrink_to_diagonal(Vb, r, None if self.v_shrink == "lw" else self.v_shrink)
 
     def _precompute_block_quantities(self):
         self._Vc_inv, self._Vc_inv1, self._Vc_w, self._Vc_logdet = [], [], [], []
@@ -604,6 +742,9 @@ class GraphAwareBlockVEM(GraphAwareRandomInterceptEM):
         super().initialize()
         self.V_blocks = [np.diag(self.V_diag[e]) if len(e) else None for e in self.edges_per_cell]
         self._precompute_block_quantities()
+        if self.v_shrink == "cv":
+            off = self.Z_global @ self.gamma if (self.has_global and self.gamma is not None) else None
+            self._choose_cv_lambdas(off)
 
     def _total_w(self):
         return float(sum(self._Vc_w))
@@ -633,15 +774,17 @@ class GraphAwareBlockVEM(GraphAwareRandomInterceptEM):
 
     def _update_V(self):
         """
-        V_c = (1/N_obs) sum_n [rhat_n rhat_n' + b_var_n 11'], then, if
-        E_c > N_obs, shrink toward its diagonal mean with
-        rho = min(0.9, E_c/N_obs - 1). A 1e-8 ridge is always added.
+        V_c = (1/N_obs) sum_n [rhat_n rhat_n' + b_var_n 11'], then shrunk
+        according to v_shrink (default: only if E_c > N_obs, toward the
+        diagonal mean with rho = min(0.9, E_c/N_obs - 1)). A 1e-8 ridge is
+        always added.
         """
         gam = self.b_mean[self.subject_id]
         bvar_mean = self.b_var[self.subject_id].mean()
         Y_adj = self._Y_minus_global()
         V_diag_new = np.empty(self.E)
         blocks = []
+        lams = np.zeros(self.C)
         for c, eidx in enumerate(self.edges_per_cell):
             n = len(eidx)
             if n == 0:
@@ -650,13 +793,12 @@ class GraphAwareBlockVEM(GraphAwareRandomInterceptEM):
             r = Y_adj[:, eidx] - (self.X @ self.alpha[c])[:, None] \
                 - self.eta[eidx][None, :] - gam[:, None]
             Vb = (r.T @ r) / self.N_obs + bvar_mean
-            if self.shrink_if_needed and n > self.N_obs:
-                rho = min(0.9, n / self.N_obs - 1.0)
-                Vb = (1.0 - rho) * Vb + rho * float(np.mean(np.diag(Vb))) * np.eye(n)
+            Vb, lams[c] = self._shrink_block(Vb, r, c)
             Vb += 1e-8 * np.eye(n)
             blocks.append(Vb)
             V_diag_new[eidx] = np.diag(Vb)
         self.V_blocks = blocks
+        self.v_shrink_lambda = lams
         self.V_diag = np.maximum(V_diag_new, 1e-8)
         self._precompute_block_quantities()
 
