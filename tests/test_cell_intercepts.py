@@ -106,5 +106,26 @@ def test_fit_model_switch_and_outputs(tmp_path):
     assert s["model"] == "GraphAwareBlockVCellInterceptEM" and len(s["d"]) == 10
     v = pd.read_csv(out / "cell_variances.csv")
     assert len(v) == 10 and (v["d_c"] > 0).all()
+    assert "far too small" in (out / "WARNING_inference.txt").read_text()          # block V + cell: warned
+    cfg["model"].update(type="diag"); cfg["output_dir"] = str(tmp_path / "out_diag")
+    yaml.safe_dump(cfg, open(p, "w"))
+    _script("fit_model").main(str(p))
+    assert not (tmp_path / "out_diag" / "WARNING_inference.txt").exists()          # diag + cell: calibrated
     with pytest.raises(ValueError):
         G.model_class({"type": "blockv", "random_effects": "subject_edge"})
+
+
+def test_inference_warnings():
+    import warnings as W
+    from graph_aware.cell_intercepts import UnreliableInferenceWarning
+    for mcfg, bad in [({}, True), ({"type": "diag"}, True),
+                      ({"type": "blockv", "random_effects": "subject_cell"}, True),
+                      ({"type": "diag", "random_effects": "subject_cell"}, False)]:
+        with W.catch_warnings(record=True) as rec:
+            W.simplefilter("always")
+            G.model_class(mcfg)
+        got = [r for r in rec if issubclass(r.category, UnreliableInferenceWarning)]
+        assert bool(got) == bad, mcfg
+        assert (G.inference_warning(mcfg) is not None) == bad
+        if bad:
+            assert "cell_average_lmm.py" in str(got[0].message)

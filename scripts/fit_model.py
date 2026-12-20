@@ -106,7 +106,12 @@ def run(cfg, data):
     mcfg = cfg.get("model", {})
     age, extra, extra_cols, Zg, g_names = build_inputs(P, mcfg)
     interactions = parse_interactions(mcfg, extra_cols)
-    cls = G.model_class(mcfg)        # model.type (blockv | diag) x model.random_effects (subject | subject_cell)
+    cls = G.model_class(mcfg, warn=False)   # model.type (blockv | diag) x model.random_effects (subject | subject_cell)
+    msg = G.inference_warning(mcfg)
+    if msg:
+        bar = "!" * 78
+        print(f"\n{bar}\nWARNING: p-values from this model are not calibrated.\n{msg}\n{bar}\n", flush=True)
+        (out / "WARNING_inference.txt").write_text(msg + "\n")
     model = cls(Y=P.Y, age=age, subject_id=P.subject_id,
                 cell_id_of_edge=cs.cell_id_of_edge, edges_per_cell=cs.edges_per_cell,
                 extra_covariates=extra, covariate_names=extra_cols or None,

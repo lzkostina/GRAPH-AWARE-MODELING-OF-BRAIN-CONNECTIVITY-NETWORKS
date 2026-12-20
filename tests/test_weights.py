@@ -22,8 +22,8 @@ def _script(name):
 
 
 def _big_cells(seed, age_sd=0.0, n=150):
-    """Cells of 36-210 edges for 300 observations (like ABCD's largest cells relative
-    to N), unequally noisy edges, subject x cell effects."""
+    """Cells of 36-210 edges for 300 observations (cells nearly as large as N),
+    unequally noisy edges, subject x cell effects."""
     w, reg, truth = simulate_panel(n_subjects=n, n_waves=2, n_rois=40, n_systems=3, p_missing_wave=0.0,
                                    d=0.0, d_cell=0.01, within_cell_corr=0.3, v_spread=0.8,
                                    age_effect_sd=age_sd, n_null_cells=0 if age_sd else None, seed=seed)

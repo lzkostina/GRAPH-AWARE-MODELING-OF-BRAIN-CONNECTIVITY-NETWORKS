@@ -19,7 +19,54 @@ y_ne = x_n' α_c + η_e + z_n' γ + b_m + ε_ne,    b_m ~ N(0, d),   ε_n ~ N(0,
 `α_c` holds the cell-level effects (intercept, age, extra covariates). `γ` holds
 covariates with one shared effect on every edge (e.g. site). Both models are
 fit by EM. Inference is per cell, using subject-clustered sandwich SEs with
-BH/BY/Holm correction.
+BH/BY/Holm correction. **These two models' p-values are not calibrated; see
+*Which model to use* before testing anything.**
+
+## Which model to use
+
+Every model here estimates a cell's effect from a weighted average of the
+cell's edges plus a random intercept per child. They differ in the weights
+(equal, 1/v_e, or V_c^-1 1) and in the random intercept (one per child shared
+by all cells, or one per child and cell). Calibration was checked on synthetic
+data (tests/) and with the permutation null (`scripts/permutation_null.py`):
+
+| model | config | p-values |
+|---|---|---|
+| **Cell-mean LMM with site** (default for tests) | `scripts/cell_average_lmm.py`, `global_categorical: [site_id_l]` | calibrated |
+| Two-stage, cross-fitted diag weights | `lmm: {cell_average: diag}` | calibrated; results ≈ cell-mean LMM |
+| Two-stage, cross-fitted block weights | `lmm: {cell_average: block}` | calibrated, but see below |
+| Graph-aware EM, diag V, subject x cell intercepts | `model: {type: diag, random_effects: subject_cell}` | calibrated; results ≈ cell-mean LMM |
+| Graph-aware EM, block V, subject x cell intercepts | `model: {type: blockv, random_effects: subject_cell}` | **anticonservative**, worst in the largest cells |
+| Graph-aware EM, diag or block V, shared subject intercept (the original models) | `model: {random_effects: subject}` (default) | **not trustworthy** |
+
+`fit_model.py` prints a warning and writes `WARNING_inference.txt` for the last
+two rows; `graph_aware.model_class` raises an `UnreliableInferenceWarning`.
+Their estimates and likelihoods (e.g. for cross-validation) are not affected.
+
+Why:
+- **Shared intercept.** One random intercept per child for all cells has
+  no room for child x cell variation, which is the largest noise component of
+  a cell average. Time-invariant covariates (sex, SES, race) get SEs that are
+  too small (~9% rejections at nominal 5% in simulation). The block-V version
+  also computes its SEs for 1/v_e weights while estimating with V_c^-1
+  weights.
+- **In-sample V_c.** With subject x cell intercepts the random effects are
+  right, but V_c is estimated and inverted on the same children; in cells
+  with nearly as many edges as children the weighted average looks far more
+  precise than it is. Shrinkage alone does not fix this; estimating the
+  weights on other children (cross-fitting, `graph_aware/weights.py`) does.
+- **Block weights and heterogeneous effects.** Block weights gain precision by
+  contrasting edges (many weights are negative). If every edge in a cell has
+  the same effect, that is pure gain (about 2.4x the z in simulation). If edge
+  effects differ, the weighted average estimates a different quantity from the
+  cell's average effect, and part of the signal cancels, so block weights can
+  find fewer cells than the plain cell mean. Check homogeneity with
+  `scripts/cell_heterogeneity.py` before preferring block weights.
+
+**With 3 or more waves**, children can differ in their age slopes; the
+cell-mean LMM has a random intercept only, which then may give too-small SEs
+for age (and age^2). Run `scripts/permutation_null.py` once on your data: a
+per-test rejection rate near 0.05 means the random intercept is enough.
 
 ## Quick start
 
@@ -130,13 +177,13 @@ cross-validation for the weights. The weights applied to a child are
 estimated only from the other half of the children (`lmm.crossfit: {folds: 2,
 seed: 0}`), so the LMM standard errors stay honest; the one-stage block-V EM
 uses an in-sample V_c^-1 and is anticonservative in large cells. Weights do
-not depend on any covariate: they are computed once (minutes at ABCD size),
+not depend on any covariate: they are computed once (minutes for ~5,000 observations and ~87,000 edges),
 saved in the cache, and used by cell_average_lmm.py, within_between.py and
 permutation_null.py (outputs in `cell_average_lmm_<scheme>/`,
 `permutation_null[_between]_<scheme>/`; per-cell lambda and effective
 number of edges in `cell_weights.csv`).
 
-In simulations with cells as large relative to N as ABCD's largest, all three
+In simulations with cells nearly as large as the number of observations, all three
 summaries are close to calibrated (5-8% at nominal 5%) and block weights give
 about 2.4x the z of the plain cell mean (6.1 vs 2.5; diag 3.3).
 
@@ -216,6 +263,25 @@ permutations; `perm_cells_<method>.csv`
 gives per-cell permutation and max-T p-values. A calibrated method has a null
 mean near 0.
 
+### Within-cell heterogeneity (graph_aware/heterogeneity.py, scripts/cell_heterogeneity.py)
+
+```bash
+python scripts/cell_heterogeneity.py config.yaml --B 500
+```
+
+Edge-level age slopes from change scores (two visits) or within-child OLS
+(otherwise), on the design columns that vary within child. Per cell: a test of
+the mean slope (identical to the change-score referee on the cell mean), a test
+of the spread of slopes across edges (do edges change differently?), and their
+Cauchy combination (`any`: does anything in the cell change?). Nulls come from
+the same permutations as `permutation_null.py`, so edge correlation needs no
+model; the spread test stays valid when the cell has a common age effect.
+`cells.csv` also gives tau (SD of the true edge slopes) and `share_same_sign`
+(share of edges whose slope has the sign of the cell mean, normal
+approximation): cells near 1 change coherently, cells near 0.5 only on
+average. Edge slopes go to `edges.csv.gz`. With two waves, any edge-specific
+change between visits (scanner, software) is indistinguishable from age.
+
 Comparing two result tables (scripts/compare_cells.py)
 
 ```bash
@@ -262,7 +328,7 @@ It can be copied to another machine without the raw files. Every script writes
 `data_manifest.json` (with the cache fingerprint) and `config_used.yaml` next
 to its results.
 
-At ABCD size (2 waves, 87,153 edges) the cache takes about 3.3 GB of disk and
+For ~5,000 observations and ~87,000 edges the cache takes about 3.4 GB of disk and
 builds in under a minute with about 0.3 GB of working memory.
 
 From a notebook:
@@ -329,6 +395,9 @@ graph_aware/
   ols.py       pooled cell-wise OLS, naive + clustered SE
   inference.py p-values, BH/BY/Holm
   permutation.py permutation scheme for any number of waves, change-score / within referee
+  weights.py   cross-fitted cell averages (equal / diag / block weights) for the two-stage model
+  cell_intercepts.py subject x cell random intercepts; model_class, inference warnings
+  heterogeneity.py edge-level age slopes, within-cell mean / spread / any tests
   simulate.py  synthetic panels drawn from the block-V model
 scripts/prepare_data.py     build the shared data cache (run once)
 scripts/fit_model.py        config-driven fit
@@ -337,6 +406,8 @@ scripts/cell_average_lmm.py cell-averaged LMM benchmark
 scripts/within_between.py   within/between split of age
 scripts/permutation_null.py permutation null for age (LMM, change scores, graph-aware)
 scripts/compare_cells.py    compare two cells_*.csv tables
+scripts/compare_runs.py     compare two result folders (all covariates, SE ratios by cell size)
+scripts/cell_heterogeneity.py within-cell heterogeneity of the age effect
 tests/                 synthetic tests (no real data)
 ```
 
@@ -347,4 +418,5 @@ tests/                 synthetic tests (no real data)
 - **Convergence** uses relative LL change < `tol`. The LL is of order 1e8, so
   the default `1e-6` can stop after a few iterations.
 - Random intercept only. With three or more waves, random age slopes become
-  identifiable but are not implemented.
+  identifiable but are not implemented; check calibration with
+  `scripts/permutation_null.py` (see *Which model to use*).

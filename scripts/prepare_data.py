@@ -8,8 +8,8 @@ The cache folder is `cache:` in the config (default: cache/ next to the
 config). After this, every script with the same config reads the cache instead
 of the raw files; see graph_aware/data.py for the layout.
 
-Disk: Y_edges.npy is N_obs x E x 8 bytes (2,409 subjects x 2 waves x 87,153
-edges = 3.4 GB). Memory while building: about one wave of connectomes.
+Disk: Y_edges.npy is N_obs x E x 8 bytes (5,000 observations x 87,000 edges
+= 3.5 GB). Memory while building: about one wave of connectomes.
 """
 import argparse
 import sys

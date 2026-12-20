@@ -23,7 +23,10 @@ min_waves: 2                       # drop subjects seen in fewer waves
 time_invariant: [site_id_l, sex]   # set to first observed wave within subject
 
 model:
+  # p-values from type blockv/diag with the default random_effects: subject are NOT
+  # calibrated; for tests use scripts/cell_average_lmm.py (README: Which model to use)
   type: blockv                     # blockv | diag
+  # random_effects: subject        # subject (shared intercept) | subject_cell (one per subject and cell)
   age_col: age                     # months; centered at pooled mean
   extra_covariates: [sex, meanFD]  # cell-specific effects (centered)
   interactions:                    # pairs of age / extra_covariates; built from the

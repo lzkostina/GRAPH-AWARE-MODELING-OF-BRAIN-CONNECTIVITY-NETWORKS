@@ -1,0 +1,29 @@
+# ── Nothing about real data goes into this (public) repo ─────────────────
+# Local configs (they hold paths to the data), data, caches, results, logs
+# and notebooks stay on your machine. Only examples/ (synthetic) is tracked.
+/config.yaml
+/config_*.yaml
+/data/
+/cache/
+/results/
+*.ipynb
+.ipynb_checkpoints/
+*.log
+*.npy
+*.npz
+*.csv
+*.csv.gz
+*.pkl
+*.parquet
+# synthetic example data and results are fine
+!examples/**/*.npy
+!examples/**/*.csv
+
+# Python / editor clutter
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+.idea/
+.DS_Store

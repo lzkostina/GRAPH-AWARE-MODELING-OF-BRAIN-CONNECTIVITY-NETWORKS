@@ -27,6 +27,8 @@ subject sandwich of the same estimator. Both use the weights the estimates
 use (V_c^{-1} 1), unlike GraphAwareBlockVEM's SEs, which use 1/v_e. gamma,
 eta and the variance parameters are treated as known.
 """
+import warnings
+
 import numpy as np
 
 from .inference import adjust_pvalues, z_to_pvals
@@ -270,9 +272,47 @@ def model_kwargs(mcfg):
     return {}
 
 
-def model_class(mcfg):
-    """Model class from a config `model:` block (type, random_effects)."""
+class UnreliableInferenceWarning(UserWarning):
+    """The chosen model's standard errors are known to be unreliable."""
+
+
+_ALTERNATIVE = ("For tests use scripts/cell_average_lmm.py (cell-mean LMM with site; "
+                "lmm.cell_average: diag | block for cross-fitted graph-aware weights). "
+                "See README, 'Which model to use'.")
+
+INFERENCE_WARNINGS = {
+    ("diag", "subject"): (
+        "one random intercept per subject shared by all cells leaves subject x cell variation "
+        "unmodeled; p-values are anticonservative, especially for time-invariant covariates "
+        "(sex, SES, race: ~0.09 rejections at nominal 0.05 in simulation)."),
+    ("blockv", "subject"): (
+        "one random intercept per subject shared by all cells leaves subject x cell variation "
+        "unmodeled, and the SEs are computed for 1/v_e weights while the estimates use V_c^-1 "
+        "weights; p-values are not trustworthy (in either direction)."),
+    ("blockv", "subject_cell"): (
+        "V_c is estimated and inverted on the same subjects; in cells with nearly as many edges "
+        "as subjects the SEs are far too small (in simulation with cells of up to 210 edges for "
+        "300 observations, ~70% rejections at nominal 5%)."),
+}
+
+
+def inference_warning(mcfg):
+    """Warning text for a config `model:` block, or None if its inference is calibrated."""
+    key = (mcfg.get("type", "blockv"), mcfg.get("random_effects", "subject"))
+    msg = INFERENCE_WARNINGS.get(key)
+    if msg is None:
+        return None
+    return f"model.type={key[0]}, random_effects={key[1]}: {msg} {_ALTERNATIVE}"
+
+
+def model_class(mcfg, warn=True):
+    """Model class from a config `model:` block (type, random_effects). Warns
+    (UnreliableInferenceWarning) for models whose p-values are not calibrated;
+    estimates and likelihoods (e.g. for cross-validation) are unaffected."""
     key = (mcfg.get("type", "blockv"), mcfg.get("random_effects", "subject"))
     if key not in MODEL_CLASSES:
         raise ValueError(f"model.type / model.random_effects {key} not one of {list(MODEL_CLASSES)}")
+    msg = inference_warning(mcfg)
+    if warn and msg:
+        warnings.warn(msg, UnreliableInferenceWarning, stacklevel=2)
     return MODEL_CLASSES[key]
